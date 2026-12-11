@@ -1,0 +1,33 @@
+name: Phase 1 Foundation CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  foundation-check:
+    name: Validate Foundation Files
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check required files
+        run: |
+          test -s README.md
+          test -s docs/ARCHITECTURE.md
+          test -s docs/DATABASE.md
+          test -s docs/SECURITY.md
+          test -s docs/ROADMAP.md
+
+      - name: Check whitespace errors
+        run: |
+          git diff --check
