@@ -1,4 +1,4 @@
-name: Phase 1 Foundation CI
+name: 7Stars Backend CI
 
 on:
   push:
@@ -10,9 +10,12 @@ permissions:
   contents: read
 
 jobs:
-  foundation-check:
-    name: Validate Foundation Files
+  backend-check:
     runs-on: ubuntu-latest
+
+    env:
+      JWT_SECRET_KEY: ci-test-secret-key-not-for-production-123456789
+      DATABASE_URL: sqlite:///./ci_test.db
 
     steps:
       - name: Checkout repository
@@ -20,7 +23,17 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check required files
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Check required documentation
         run: |
           test -s README.md
           test -s docs/ARCHITECTURE.md
@@ -28,6 +41,14 @@ jobs:
           test -s docs/SECURITY.md
           test -s docs/ROADMAP.md
 
+      - name: Check Python syntax
+        run: python -m compileall -q backend scripts migrations
+
+      - name: Run database migrations
+        run: python -m alembic upgrade head
+
+      - name: Run automated tests
+        run: python -m pytest backend/tests -q
+
       - name: Check whitespace errors
-        run: |
-          git diff --check
+        run: git diff --check
