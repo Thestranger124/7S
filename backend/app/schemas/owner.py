@@ -33,3 +33,16 @@ class AuditLogResponse(BaseModel):
     action: str
     details: dict
     created_at: datetime
+
+
+class UpdatePlatformSettingRequest(BaseModel):
+    value: object
+
+
+class PlatformSettingResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    setting_key: str
+    setting_value: object
+    updated_by: str | None
+    updated_at: datetime

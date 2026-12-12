@@ -120,3 +120,120 @@ def list_audit_logs(
         .offset(skip)
         .limit(limit)
     ).all()
+
+
+# Owner-only Platform Settings
+import math
+from uuid import uuid4
+
+from backend.app.models import PlatformSetting
+from backend.app.models.platform_setting import DEFAULT_PLATFORM_SETTINGS
+from backend.app.schemas.owner import (
+    PlatformSettingResponse,
+    UpdatePlatformSettingRequest,
+)
+
+
+PERCENT_SETTING_KEYS = {
+    "service_fee_percent",
+    "employer_commission_percent",
+    "worker_commission_percent",
+}
+
+BOOLEAN_SETTING_KEYS = {
+    "free_plan_enabled",
+    "premium_plan_enabled",
+    "maintenance_mode",
+    "employer_registration_enabled",
+    "job_auto_approval_enabled",
+}
+
+
+def validate_platform_setting(key: str, value: object) -> None:
+    if key not in DEFAULT_PLATFORM_SETTINGS:
+        raise HTTPException(status_code=404, detail="Unknown platform setting.")
+
+    if key in PERCENT_SETTING_KEYS:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or not 0 <= value <= 100
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="Percentage must be a number between 0 and 100.",
+            )
+
+    elif key in BOOLEAN_SETTING_KEYS and not isinstance(value, bool):
+        raise HTTPException(
+            status_code=422,
+            detail="This setting requires a boolean value.",
+        )
+
+
+@router.get(
+    "/settings",
+    response_model=list[PlatformSettingResponse],
+)
+def list_platform_settings(
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    rows = db.scalars(
+        select(PlatformSetting).order_by(PlatformSetting.setting_key)
+    ).all()
+
+    return rows
+
+
+@router.patch(
+    "/settings/{setting_key}",
+    response_model=PlatformSettingResponse,
+)
+def update_platform_setting(
+    setting_key: str,
+    data: UpdatePlatformSettingRequest,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    validate_platform_setting(setting_key, data.value)
+
+    setting = db.scalar(
+        select(PlatformSetting).where(
+            PlatformSetting.setting_key == setting_key
+        )
+    )
+
+    if setting is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Platform setting not found. Run the database migration.",
+        )
+
+    old_value = setting.setting_value
+    new_value = (
+        float(data.value)
+        if setting_key in PERCENT_SETTING_KEYS
+        else data.value
+    )
+
+    setting.setting_value = new_value
+    setting.updated_by = current_user.id
+
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_user_id=None,
+            action="platform.setting_updated",
+            details={
+                "setting_key": setting_key,
+                "old_value": old_value,
+                "new_value": new_value,
+            },
+        )
+    )
+
+    db.commit()
+    db.refresh(setting)
+    return setting

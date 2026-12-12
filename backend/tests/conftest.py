@@ -7,7 +7,9 @@ from sqlalchemy.pool import StaticPool
 
 from backend.app.core.database import Base, get_db
 from backend.app.main import app
-from backend.app.models import User, UserRole
+from backend.app.models import PlatformSetting, User, UserRole
+from backend.app.models.platform_setting import DEFAULT_PLATFORM_SETTINGS
+from uuid import uuid4
 from backend.app.core.security import hash_password
 
 
@@ -36,6 +38,14 @@ def client():
         is_active=True,
     )
     db.add(owner)
+    db.add_all([
+        PlatformSetting(
+            id=str(uuid4()),
+            setting_key=key,
+            setting_value=value,
+        )
+        for key, value in DEFAULT_PLATFORM_SETTINGS.items()
+    ])
     db.commit()
     db.close()
 

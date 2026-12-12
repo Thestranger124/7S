@@ -141,3 +141,96 @@ def test_owner_user_management_and_audit(client):
     actions = {log["action"] for log in logs.json()}
     assert "user.role_updated" in actions
     assert "user.status_updated" in actions
+
+
+def test_owner_platform_settings_and_audit(client):
+    headers = owner_headers(client)
+
+    response = client.get("/api/v1/owner/settings", headers=headers)
+    assert response.status_code == 200
+
+    settings = {
+        item["setting_key"]: item["setting_value"]
+        for item in response.json()
+    }
+
+    assert settings["service_fee_percent"] == 0.0
+    assert settings["free_plan_enabled"] is True
+    assert settings["maintenance_mode"] is False
+
+    updated = client.patch(
+        "/api/v1/owner/settings/service_fee_percent",
+        headers=headers,
+        json={"value": 5.5},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["setting_value"] == 5.5
+
+    logs = client.get("/api/v1/owner/audit-logs", headers=headers)
+    assert logs.status_code == 200
+
+    setting_logs = [
+        log for log in logs.json()
+        if log["action"] == "platform.setting_updated"
+    ]
+    assert len(setting_logs) == 1
+    assert setting_logs[0]["details"]["old_value"] == 0.0
+    assert setting_logs[0]["details"]["new_value"] == 5.5
+
+
+def test_worker_cannot_access_platform_settings(client):
+    email = f"worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Settings Test Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    headers = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    read = client.get("/api/v1/owner/settings", headers=headers)
+    assert read.status_code == 403
+
+    update = client.patch(
+        "/api/v1/owner/settings/maintenance_mode",
+        headers=headers,
+        json={"value": True},
+    )
+    assert update.status_code == 403
+
+
+def test_platform_setting_validation(client):
+    headers = owner_headers(client)
+
+    invalid_percent = client.patch(
+        "/api/v1/owner/settings/service_fee_percent",
+        headers=headers,
+        json={"value": 101},
+    )
+    assert invalid_percent.status_code == 422
+
+    invalid_boolean = client.patch(
+        "/api/v1/owner/settings/maintenance_mode",
+        headers=headers,
+        json={"value": "yes"},
+    )
+    assert invalid_boolean.status_code == 422
+
+    unknown = client.patch(
+        "/api/v1/owner/settings/unknown_setting",
+        headers=headers,
+        json={"value": True},
+    )
+    assert unknown.status_code == 404
