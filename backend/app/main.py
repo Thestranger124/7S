@@ -1,14 +1,31 @@
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 
 from backend.app.api.auth import router as auth_router
 from backend.app.api.owner import router as owner_router
 from backend.app.api.permissions import router as permissions_router
+from backend.app.core.config import settings
+from backend.app.core.limiter import limiter
 
 app = FastAPI(
-    title="7*Stars API",
+    title=settings.app_name,
     description="AI-powered Myanmar Job Marketplace",
-    version="0.1.0",
+    version=settings.app_version,
 )
+
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+if settings.cors_origin_list:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 
 app.include_router(auth_router)
 app.include_router(owner_router)
@@ -20,7 +37,7 @@ async def root():
     return {
         "app": "7*Stars",
         "message": "7*Stars API is running",
-        "version": "0.1.0",
+        "version": settings.app_version,
     }
 
 

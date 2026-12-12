@@ -13,3 +13,6 @@ htmlcov/
 
 # Local databases
 *.db
+
+# Local security backups
+.security_backup/

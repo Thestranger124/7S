@@ -1,19 +1,67 @@
+from typing import Literal
+from urllib.parse import urlparse
+
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
     app_name: str = "7*Stars API"
     app_version: str = "0.1.0"
+    environment: Literal["development", "production", "testing"] = "development"
     database_url: str = "sqlite:///./7stars_dev.db"
     jwt_secret_key: str
     jwt_algorithm: str = "HS256"
     access_token_expire_minutes: int = 30
+    cors_origins: str = ""
+    rate_limit_enabled: bool = True
+    rate_limit_storage_uri: str = "memory://"
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
     )
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        return [
+            origin.strip().rstrip("/")
+            for origin in self.cors_origins.split(",")
+            if origin.strip()
+        ]
+
+    @model_validator(mode="after")
+    def validate_settings(self):
+        if self.access_token_expire_minutes <= 0:
+            raise ValueError("Token expiration must be positive")
+
+        if self.jwt_algorithm != "HS256":
+            raise ValueError("Only HS256 JWT algorithm is supported")
+
+        if self.environment == "production":
+            secret = self.jwt_secret_key.strip().lower()
+
+            if len(self.jwt_secret_key) < 32:
+                raise ValueError("Production JWT secret must be at least 32 characters")
+
+            if any(word in secret for word in (
+                "replace-with", "placeholder", "change-me", "example"
+            )):
+                raise ValueError("Production JWT secret cannot be a placeholder")
+
+            database_scheme = urlparse(self.database_url).scheme
+            if database_scheme not in {"postgresql", "postgresql+psycopg"}:
+                raise ValueError("Production requires PostgreSQL")
+
+            if not self.rate_limit_enabled:
+                raise ValueError("Production requires rate limiting enabled")
+
+            storage_scheme = urlparse(self.rate_limit_storage_uri).scheme
+            if storage_scheme not in {"redis", "rediss"}:
+                raise ValueError("Production requires Redis rate-limit storage")
+
+        return self
 
 
 settings = Settings()

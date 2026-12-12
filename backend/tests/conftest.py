@@ -6,6 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app.core.database import Base, get_db
+from backend.app.core.limiter import limiter
 from backend.app.main import app
 from backend.app.models import PlatformSetting, User, UserRole
 from backend.app.models.platform_setting import DEFAULT_PLATFORM_SETTINGS
@@ -57,10 +58,13 @@ def client():
             session.close()
 
     app.dependency_overrides[get_db] = override_get_db
+    previous_limiter_enabled = limiter.enabled
+    limiter.enabled = False
 
     with TestClient(app) as test_client:
         yield test_client
 
+    limiter.enabled = previous_limiter_enabled
     app.dependency_overrides.clear()
     Base.metadata.drop_all(bind=engine)
     engine.dispose()

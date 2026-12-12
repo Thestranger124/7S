@@ -1,6 +1,6 @@
 import jwt
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.config import settings
 from backend.app.core.database import get_db
+from backend.app.core.limiter import limiter
 from backend.app.core.security import (
     create_access_token,
     hash_password,
@@ -30,7 +31,12 @@ bearer_scheme = HTTPBearer(auto_error=False)
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def register(data: RegisterRequest, db: Session = Depends(get_db)):
+@limiter.limit("3/hour")
+def register(
+    request: Request,
+    data: RegisterRequest,
+    db: Session = Depends(get_db),
+):
     email = str(data.email).lower()
 
     existing = db.scalar(select(User).where(User.email == email))
@@ -62,7 +68,12 @@ def register(data: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/login", response_model=TokenResponse)
-def login(data: LoginRequest, db: Session = Depends(get_db)):
+@limiter.limit("5/minute")
+def login(
+    request: Request,
+    data: LoginRequest,
+    db: Session = Depends(get_db),
+):
     email = str(data.email).lower()
     user = db.scalar(select(User).where(User.email == email))
 
