@@ -234,3 +234,210 @@ def test_platform_setting_validation(client):
         json={"value": True},
     )
     assert unknown.status_code == 404
+
+
+def test_owner_assigns_and_revokes_admin_permissions(client):
+    from backend.app.models import AVAILABLE_PERMISSIONS
+
+    owner = owner_headers(client)
+    email = f"admin-{uuid4().hex[:8]}@example.com"
+    password = "AdminTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Permission Test Admin",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+    user_id = register.json()["id"]
+
+    role = client.patch(
+        f"/api/v1/owner/users/{user_id}/role",
+        headers=owner,
+        json={"role": "admin"},
+    )
+    assert role.status_code == 200
+
+    permissions = ["users.view", "jobs.view", "reports.view"]
+
+    assigned = client.put(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=owner,
+        json={"permissions": permissions},
+    )
+    assert assigned.status_code == 200
+    assert {item["permission_key"] for item in assigned.json()} == set(permissions)
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+    admin_headers = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    mine = client.get(
+        "/api/v1/permissions/me",
+        headers=admin_headers,
+    )
+    assert mine.status_code == 200
+    assert mine.json()["role"] == "admin"
+    assert set(mine.json()["permissions"]) == set(permissions)
+
+    # Admin cannot access Owner-only APIs.
+    denied = client.get(
+        "/api/v1/owner/users",
+        headers=admin_headers,
+    )
+    assert denied.status_code == 403
+
+    # Owner can inspect assigned permissions.
+    inspected = client.get(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=owner,
+    )
+    assert inspected.status_code == 200
+    assert {item["permission_key"] for item in inspected.json()} == set(permissions)
+
+    # Empty list revokes every permission.
+    revoked = client.put(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=owner,
+        json={"permissions": []},
+    )
+    assert revoked.status_code == 200
+    assert revoked.json() == []
+
+    mine_after_revoke = client.get(
+        "/api/v1/permissions/me",
+        headers=admin_headers,
+    )
+    assert mine_after_revoke.status_code == 200
+    assert mine_after_revoke.json()["permissions"] == []
+
+    logs = client.get("/api/v1/owner/audit-logs", headers=owner)
+    assert logs.status_code == 200
+    permission_logs = [
+        item for item in logs.json()
+        if item["action"] == "user.permissions_updated"
+        and item["target_user_id"] == user_id
+    ]
+    assert len(permission_logs) == 2
+    assert any(item["details"]["new_permissions"] == [] for item in permission_logs)
+
+
+def test_permission_assignment_validation_and_role_protection(client):
+    owner = owner_headers(client)
+
+    email = f"worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Permission Validation Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+    user_id = register.json()["id"]
+
+    # Worker cannot receive Admin/Staff permissions.
+    forbidden_role = client.put(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=owner,
+        json={"permissions": ["users.view"]},
+    )
+    assert forbidden_role.status_code == 400
+
+    # Unknown permission keys are rejected.
+    role = client.patch(
+        f"/api/v1/owner/users/{user_id}/role",
+        headers=owner,
+        json={"role": "staff"},
+    )
+    assert role.status_code == 200
+
+    invalid = client.put(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=owner,
+        json={"permissions": ["unknown.permission"]},
+    )
+    assert invalid.status_code == 422
+
+    duplicate = client.put(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=owner,
+        json={"permissions": ["users.view", "users.view"]},
+    )
+    assert duplicate.status_code == 422
+
+    # Staff cannot manage permissions or access Owner APIs.
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    staff_headers = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    denied = client.put(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=staff_headers,
+        json={"permissions": ["users.view"]},
+    )
+    assert denied.status_code == 403
+
+
+def test_owner_and_worker_effective_permissions(client):
+    owner = owner_headers(client)
+
+    owner_me = client.get(
+        "/api/v1/permissions/me",
+        headers=owner,
+    )
+    assert owner_me.status_code == 200
+    assert set(owner_me.json()["permissions"]) == {
+        "users.view",
+        "users.manage",
+        "companies.view",
+        "companies.verify",
+        "jobs.view",
+        "jobs.approve",
+        "payments.view",
+        "reports.view",
+        "support.manage",
+    }
+
+    email = f"worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Permission Read Test Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    worker_headers = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    worker_me = client.get(
+        "/api/v1/permissions/me",
+        headers=worker_headers,
+    )
+    assert worker_me.status_code == 200
+    assert worker_me.json()["permissions"] == []

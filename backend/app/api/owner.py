@@ -1,15 +1,25 @@
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
 from backend.app.core.permissions import require_owner
-from backend.app.models import AuditLog, User, UserRole
+from backend.app.models import (
+    AVAILABLE_PERMISSIONS,
+    AuditLog,
+    User,
+    UserPermission,
+    UserRole,
+)
 from backend.app.schemas.owner import (
     AuditLogResponse,
     OwnerUserResponse,
     UpdateUserRoleRequest,
     UpdateUserStatusRequest,
+)
+from backend.app.schemas.permissions import (
+    PermissionAssignmentRequest,
+    UserPermissionResponse,
 )
 
 router = APIRouter(prefix="/api/v1/owner", tags=["Owner"])
@@ -237,3 +247,118 @@ def update_platform_setting(
     db.commit()
     db.refresh(setting)
     return setting
+
+
+# Owner-only Admin/Staff Permission Management
+def get_permission_target(user_id: str, db: Session) -> User:
+    user = db.get(User, user_id)
+
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    if user.role not in (UserRole.ADMIN, UserRole.STAFF):
+        raise HTTPException(
+            status_code=400,
+            detail="Permissions can only be assigned to Admin or Staff accounts.",
+        )
+
+    return user
+
+
+@router.get(
+    "/users/{user_id}/permissions",
+    response_model=list[UserPermissionResponse],
+)
+def get_user_permissions(
+    user_id: str,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    user = get_permission_target(user_id, db)
+
+    return db.scalars(
+        select(UserPermission)
+        .where(UserPermission.user_id == user.id)
+        .order_by(UserPermission.permission_key)
+    ).all()
+
+
+@router.put(
+    "/users/{user_id}/permissions",
+    response_model=list[UserPermissionResponse],
+)
+def update_user_permissions(
+    user_id: str,
+    data: PermissionAssignmentRequest,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    user = get_permission_target(user_id, db)
+
+    if len(data.permissions) != len(set(data.permissions)):
+        raise HTTPException(
+            status_code=422,
+            detail="Duplicate permissions are not allowed.",
+        )
+
+    invalid_permissions = sorted(
+        set(data.permissions) - set(AVAILABLE_PERMISSIONS)
+    )
+    if invalid_permissions:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "message": "Unknown permission keys.",
+                "invalid_permissions": invalid_permissions,
+            },
+        )
+
+    old_permissions = list(
+        db.scalars(
+            select(UserPermission.permission_key)
+            .where(UserPermission.user_id == user.id)
+            .order_by(UserPermission.permission_key)
+        ).all()
+    )
+
+    new_permissions = sorted(data.permissions)
+
+    try:
+        db.execute(
+            delete(UserPermission).where(
+                UserPermission.user_id == user.id
+            )
+        )
+
+        db.add_all([
+            UserPermission(
+                user_id=user.id,
+                permission_key=permission_key,
+                granted_by=current_user.id,
+            )
+            for permission_key in new_permissions
+        ])
+
+        db.add(
+            AuditLog(
+                actor_user_id=current_user.id,
+                target_user_id=user.id,
+                action="user.permissions_updated",
+                details={
+                    "old_permissions": old_permissions,
+                    "new_permissions": new_permissions,
+                },
+            )
+        )
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
+    return db.scalars(
+        select(UserPermission)
+        .where(UserPermission.user_id == user.id)
+        .order_by(UserPermission.permission_key)
+    ).all()

@@ -2,6 +2,7 @@ from fastapi import FastAPI
 
 from backend.app.api.auth import router as auth_router
 from backend.app.api.owner import router as owner_router
+from backend.app.api.permissions import router as permissions_router
 
 app = FastAPI(
     title="7*Stars API",
@@ -11,6 +12,7 @@ app = FastAPI(
 
 app.include_router(auth_router)
 app.include_router(owner_router)
+app.include_router(permissions_router)
 
 
 @app.get("/")
