@@ -113,6 +113,110 @@ def register(
     return user
 
 
+
+
+@router.post(
+    "/register/employer",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+@limiter.limit("3/hour")
+def register_employer(
+    request: Request,
+    data: RegisterRequest,
+    db: Session = Depends(get_db),
+):
+    email = str(data.email).lower()
+
+    existing = db.scalar(select(User).where(User.email == email))
+    if existing:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        )
+
+    # Lock registration settings in a consistent order.
+    total_limit_setting = db.scalar(
+        select(PlatformSetting)
+        .where(PlatformSetting.setting_key == "max_total_users")
+        .with_for_update()
+    )
+    employer_limit_setting = db.scalar(
+        select(PlatformSetting)
+        .where(PlatformSetting.setting_key == "max_employers")
+        .with_for_update()
+    )
+    registration_setting = db.scalar(
+        select(PlatformSetting).where(
+            PlatformSetting.setting_key == "employer_registration_enabled"
+        )
+    )
+
+    registration_enabled = (
+        registration_setting.setting_value
+        if registration_setting is not None
+        else True
+    )
+
+    if not registration_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Employer registration is currently disabled.",
+        )
+
+    total_limit = (
+        total_limit_setting.setting_value
+        if total_limit_setting is not None
+        else 0
+    )
+    employer_limit = (
+        employer_limit_setting.setting_value
+        if employer_limit_setting is not None
+        else 0
+    )
+
+    total_users = db.scalar(
+        select(func.count()).select_from(User)
+    ) or 0
+
+    employers = db.scalar(
+        select(func.count())
+        .select_from(User)
+        .where(User.role == UserRole.EMPLOYER)
+    ) or 0
+
+    if total_limit and total_users >= total_limit:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The platform has reached its total user registration limit.",
+        )
+
+    if employer_limit and employers >= employer_limit:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The platform has reached its Employer registration limit.",
+        )
+
+    user = User(
+        email=email,
+        full_name=data.full_name.strip(),
+        password_hash=hash_password(data.password),
+        role=UserRole.EMPLOYER,
+    )
+
+    db.add(user)
+    try:
+        db.commit()
+        db.refresh(user)
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        )
+
+    return user
+
 @router.post("/login", response_model=TokenResponse)
 @limiter.limit("5/minute")
 def login(

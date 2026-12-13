@@ -533,3 +533,328 @@ def test_registration_limit_setting_validation(client):
             json={"value": value},
         )
         assert invalid.status_code == 422
+
+
+def test_employer_registration_success_and_login(client):
+    email = f"employer-{uuid4().hex[:8]}@example.com"
+
+    response = client.post(
+        "/api/v1/auth/register/employer",
+        json={
+            "email": email,
+            "full_name": "Test Employer",
+            "password": "EmployerTestPassword123!",
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["role"] == "employer"
+    assert response.json()["email"] == email
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={
+            "email": email,
+            "password": "EmployerTestPassword123!",
+        },
+    )
+    assert login.status_code == 200
+
+    token = login.json()["access_token"]
+    me = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert me.status_code == 200
+    assert me.json()["role"] == "employer"
+
+
+def test_employer_registration_disabled_by_owner(client):
+    headers = owner_headers(client)
+
+    updated = client.patch(
+        "/api/v1/owner/settings/employer_registration_enabled",
+        headers=headers,
+        json={"value": False},
+    )
+    assert updated.status_code == 200
+
+    response = client.post(
+        "/api/v1/auth/register/employer",
+        json={
+            "email": f"disabled-{uuid4().hex[:8]}@example.com",
+            "full_name": "Disabled Employer",
+            "password": "EmployerTestPassword123!",
+        },
+    )
+
+    assert response.status_code == 403
+    assert "disabled" in response.json()["detail"].lower()
+
+
+def test_employer_registration_limit(client):
+    headers = owner_headers(client)
+
+    updated = client.patch(
+        "/api/v1/owner/settings/max_employers",
+        headers=headers,
+        json={"value": 1},
+    )
+    assert updated.status_code == 200
+
+    first = client.post(
+        "/api/v1/auth/register/employer",
+        json={
+            "email": f"allowed-{uuid4().hex[:8]}@example.com",
+            "full_name": "Allowed Employer",
+            "password": "EmployerTestPassword123!",
+        },
+    )
+    assert first.status_code == 201
+
+    second = client.post(
+        "/api/v1/auth/register/employer",
+        json={
+            "email": f"blocked-{uuid4().hex[:8]}@example.com",
+            "full_name": "Blocked Employer",
+            "password": "EmployerTestPassword123!",
+        },
+    )
+    assert second.status_code == 403
+    assert "employer" in second.json()["detail"].lower()
+
+
+def test_employer_registration_duplicate_email(client):
+    email = f"duplicate-{uuid4().hex[:8]}@example.com"
+    payload = {
+        "email": email,
+        "full_name": "Duplicate Employer",
+        "password": "EmployerTestPassword123!",
+    }
+
+    first = client.post(
+        "/api/v1/auth/register/employer",
+        json=payload,
+    )
+    assert first.status_code == 201
+
+    second = client.post(
+        "/api/v1/auth/register/employer",
+        json=payload,
+    )
+    assert second.status_code == 409
+
+
+def test_employer_registration_ignores_client_role(client):
+    response = client.post(
+        "/api/v1/auth/register/employer",
+        json={
+            "email": f"role-test-{uuid4().hex[:8]}@example.com",
+            "full_name": "Role Test Employer",
+            "password": "EmployerTestPassword123!",
+            "role": "owner",
+        },
+    )
+
+    assert response.status_code == 201
+    assert response.json()["role"] == "employer"
+
+
+def register_employer_headers(client):
+    email = f"employer-{uuid4().hex[:8]}@example.com"
+    password = "EmployerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register/employer",
+        json={
+            "email": email,
+            "full_name": "Test Employer",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+
+    return {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+
+def company_payload(name="Test Company"):
+    return {
+        "name": name,
+        "business_type": "Technology",
+        "address": "Yangon, Myanmar",
+        "phone": "+959123456789",
+        "contact_email": "contact@example.com",
+        "description": "Test company description",
+    }
+
+
+def test_employer_can_create_and_list_own_company(client):
+    employer = register_employer_headers(client)
+
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload(),
+    )
+    assert created.status_code == 201
+    assert created.json()["status"] == "pending"
+
+    company_id = created.json()["id"]
+
+    mine = client.get(
+        "/api/v1/companies/me",
+        headers=employer,
+    )
+    assert mine.status_code == 200
+    assert len(mine.json()) == 1
+    assert mine.json()[0]["id"] == company_id
+
+    # A different Employer must not see this company.
+    another_employer = register_employer_headers(client)
+    another_mine = client.get(
+        "/api/v1/companies/me",
+        headers=another_employer,
+    )
+    assert another_mine.status_code == 200
+    assert another_mine.json() == []
+
+
+def test_worker_cannot_create_company(client):
+    email = f"worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Test Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    headers = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    response = client.post(
+        "/api/v1/companies",
+        headers=headers,
+        json=company_payload(),
+    )
+    assert response.status_code == 403
+
+
+def test_owner_can_list_and_approve_company(client):
+    employer = register_employer_headers(client)
+
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Approval Test Company"),
+    )
+    assert created.status_code == 201
+    company_id = created.json()["id"]
+
+    owner = owner_headers(client)
+
+    pending = client.get(
+        "/api/v1/owner/companies?status=pending",
+        headers=owner,
+    )
+    assert pending.status_code == 200
+    assert any(item["id"] == company_id for item in pending.json())
+
+    approved = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+
+    logs = client.get(
+        "/api/v1/owner/audit-logs",
+        headers=owner,
+    )
+    assert logs.status_code == 200
+    assert any(
+        item["action"] == "company.reviewed"
+        for item in logs.json()
+    )
+
+
+def test_owner_rejection_requires_reason_and_blocks_second_review(client):
+    employer = register_employer_headers(client)
+
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Rejection Test Company"),
+    )
+    assert created.status_code == 201
+    company_id = created.json()["id"]
+
+    owner = owner_headers(client)
+
+    missing_reason = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={"status": "rejected"},
+    )
+    assert missing_reason.status_code == 422
+
+    rejected = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={
+            "status": "rejected",
+            "rejection_reason": "Business information could not be verified.",
+        },
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+
+    second_review = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert second_review.status_code == 409
+
+
+def test_employer_cannot_access_owner_company_management(client):
+    employer = register_employer_headers(client)
+
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Permission Test Company"),
+    )
+    assert created.status_code == 201
+    company_id = created.json()["id"]
+
+    listing = client.get(
+        "/api/v1/owner/companies",
+        headers=employer,
+    )
+    assert listing.status_code == 403
+
+    review = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=employer,
+        json={"status": "approved"},
+    )
+    assert review.status_code == 403
