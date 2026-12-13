@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
 
+import 'services/auth_service.dart';
+
 const gold = Color(0xFFD6A63C);
 const brown = Color(0xFF49331F);
 const cream = Color(0xFFFAF7F0);
 const ink = Color(0xFF28231D);
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
   runApp(const SevenStarsApp());
 }
 
@@ -33,7 +36,7 @@ class SevenStarsApp extends StatelessWidget {
           elevation: 0,
         ),
       ),
-      home: const LoginScreen(),
+      home: const AppGate(),
     );
   }
 }
@@ -64,6 +67,77 @@ class Brand extends StatelessWidget {
   }
 }
 
+class AppGate extends StatefulWidget {
+  const AppGate({super.key});
+
+  @override
+  State<AppGate> createState() => _AppGateState();
+}
+
+class _AppGateState extends State<AppGate> {
+  late Future<AuthUser?> session;
+
+  @override
+  void initState() {
+    super.initState();
+    session = _restore();
+  }
+
+  Future<AuthUser?> _restore() {
+    return AuthService.instance.restoreSession();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<AuthUser?>(
+      future: session,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Scaffold(
+            body: Center(child: CircularProgressIndicator(color: gold)),
+          );
+        }
+
+        if (snapshot.hasError) {
+          return Scaffold(
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.wifi_off, size: 48, color: gold),
+                    const SizedBox(height: 16),
+                    const Text(
+                      'Server ကို ချိတ်ဆက်၍ မရသေးပါ။',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    ElevatedButton(
+                      onPressed: () {
+                        setState(() {
+                          session = _restore();
+                        });
+                      },
+                      child: const Text('ပြန်စစ်မည်'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }
+
+        if (snapshot.hasData) {
+          return HomeShell(user: snapshot.data!);
+        }
+
+        return const LoginScreen();
+      },
+    );
+  }
+}
+
 class LoginScreen extends StatefulWidget {
   const LoginScreen({super.key});
 
@@ -73,28 +147,78 @@ class LoginScreen extends StatefulWidget {
 
 class _LoginScreenState extends State<LoginScreen> {
   final email = TextEditingController();
+  final fullName = TextEditingController();
   final password = TextEditingController();
+
   bool isRegister = false;
   bool obscure = true;
+  bool loading = false;
 
   @override
   void dispose() {
     email.dispose();
+    fullName.dispose();
     password.dispose();
     super.dispose();
   }
 
-  void enterApp() {
+  void showMessage(String message) {
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  Future<void> enterApp() async {
+    if (loading) return;
+
     if (email.text.trim().isEmpty || password.text.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Email နှင့် Password ဖြည့်ပေးပါ')),
-      );
+      showMessage('Email နှင့် Password ဖြည့်ပေးပါ');
       return;
     }
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const HomeShell()),
-    );
+
+    if (isRegister && fullName.text.trim().length < 2) {
+      showMessage('အမည် အနည်းဆုံး ၂ လုံး ဖြည့်ပေးပါ');
+      return;
+    }
+
+    if (isRegister && password.text.length < 12) {
+      showMessage('Password အနည်းဆုံး 12 လုံး လိုအပ်ပါသည်');
+      return;
+    }
+
+    setState(() => loading = true);
+
+    try {
+      if (isRegister) {
+        await AuthService.instance.register(
+          fullName: fullName.text,
+          email: email.text,
+          password: password.text,
+        );
+
+        if (!mounted) return;
+
+        setState(() => isRegister = false);
+        showMessage('အကောင့်ဖွင့်ပြီးပါပြီ။ Login ဝင်ပေးပါ။');
+      } else {
+        final user = await AuthService.instance.login(
+          email: email.text,
+          password: password.text,
+        );
+
+        if (!mounted) return;
+
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (_) => HomeShell(user: user)),
+        );
+      }
+    } on AuthException catch (e) {
+      if (mounted) showMessage(e.message);
+    } catch (_) {
+      if (mounted) showMessage('တစ်ခုခု မှားယွင်းနေပါသည်။');
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
   }
 
   @override
@@ -148,9 +272,22 @@ class _LoginScreenState extends State<LoginScreen> {
                         ),
                       ),
                       const SizedBox(height: 22),
+                      if (isRegister) ...[
+                        TextField(
+                          controller: fullName,
+                          textCapitalization: TextCapitalization.words,
+                          decoration: const InputDecoration(
+                            labelText: 'အမည်အပြည့်အစုံ',
+                            prefixIcon: Icon(Icons.person_outline),
+                            border: OutlineInputBorder(),
+                          ),
+                        ),
+                        const SizedBox(height: 15),
+                      ],
                       TextField(
                         controller: email,
                         keyboardType: TextInputType.emailAddress,
+                        autocorrect: false,
                         decoration: const InputDecoration(
                           labelText: 'Email',
                           prefixIcon: Icon(Icons.email_outlined),
@@ -163,6 +300,7 @@ class _LoginScreenState extends State<LoginScreen> {
                         obscureText: obscure,
                         decoration: InputDecoration(
                           labelText: 'Password',
+                          helperText: isRegister ? 'အနည်းဆုံး 12 လုံး' : null,
                           prefixIcon: const Icon(Icons.lock_outline),
                           suffixIcon: IconButton(
                             onPressed: () => setState(() => obscure = !obscure),
@@ -175,20 +313,30 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                       const SizedBox(height: 22),
                       FilledButton(
-                        onPressed: enterApp,
+                        onPressed: loading ? null : enterApp,
                         style: FilledButton.styleFrom(
                           backgroundColor: brown,
                           foregroundColor: Colors.white,
                           padding: const EdgeInsets.symmetric(vertical: 16),
                         ),
-                        child: Text(
-                          isRegister ? 'အကောင့်ဖွင့်မည်' : 'Login ဝင်မည်',
-                          style: const TextStyle(fontSize: 16),
-                        ),
+                        child: loading
+                            ? const SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: Colors.white,
+                                ),
+                              )
+                            : Text(
+                                isRegister ? 'အကောင့်ဖွင့်မည်' : 'Login ဝင်မည်',
+                                style: const TextStyle(fontSize: 16),
+                              ),
                       ),
                       TextButton(
-                        onPressed: () =>
-                            setState(() => isRegister = !isRegister),
+                        onPressed: loading
+                            ? null
+                            : () => setState(() => isRegister = !isRegister),
                         child: Text(
                           isRegister
                               ? 'အကောင့်ရှိပြီးသားလား။ Login ဝင်ရန်'
@@ -201,7 +349,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 ),
                 const SizedBox(height: 20),
                 const Text(
-                  'TEST VERSION 0.1 • DEMO MODE',
+                  '7*STARS • API CONNECTED',
                   textAlign: TextAlign.center,
                   style: TextStyle(
                     color: Colors.grey,
@@ -219,7 +367,9 @@ class _LoginScreenState extends State<LoginScreen> {
 }
 
 class HomeShell extends StatefulWidget {
-  const HomeShell({super.key});
+  const HomeShell({super.key, required this.user});
+
+  final AuthUser user;
 
   @override
   State<HomeShell> createState() => _HomeShellState();
@@ -228,7 +378,12 @@ class HomeShell extends StatefulWidget {
 class _HomeShellState extends State<HomeShell> {
   int selected = 0;
 
-  final pages = const [DashboardPage(), JobsPage(), SavedPage(), ProfilePage()];
+  late final pages = [
+    const DashboardPage(),
+    const JobsPage(),
+    const SavedPage(),
+    ProfilePage(user: widget.user),
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -601,7 +756,26 @@ class SavedPage extends StatelessWidget {
 }
 
 class ProfilePage extends StatelessWidget {
-  const ProfilePage({super.key});
+  const ProfilePage({super.key, required this.user});
+
+  final AuthUser user;
+
+  String get roleLabel {
+    switch (user.role.toLowerCase()) {
+      case 'owner':
+        return 'Owner';
+      case 'admin':
+        return 'Admin';
+      case 'staff':
+        return 'Staff';
+      case 'employer':
+        return 'Employer';
+      case 'worker':
+        return 'Worker';
+      default:
+        return user.role;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -614,14 +788,23 @@ class ProfilePage extends StatelessWidget {
           child: Icon(Icons.person, size: 45, color: brown),
         ),
         const SizedBox(height: 15),
-        const Center(
+        Center(
           child: Text(
-            'Demo Worker',
-            style: TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
+            user.fullName,
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 21, fontWeight: FontWeight.bold),
           ),
         ),
-        const Center(
-          child: Text('Test Account', style: TextStyle(color: Colors.grey)),
+        Center(
+          child: Text(user.email, style: const TextStyle(color: Colors.grey)),
+        ),
+        const SizedBox(height: 8),
+        Center(
+          child: Chip(
+            avatar: const Icon(Icons.verified_user, size: 17, color: brown),
+            label: Text(roleLabel),
+            backgroundColor: gold.withValues(alpha: 0.18),
+          ),
         ),
         const SizedBox(height: 28),
         const ListTile(
@@ -642,7 +825,9 @@ class ProfilePage extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.logout, color: Colors.red),
           title: const Text('Logout', style: TextStyle(color: Colors.red)),
-          onTap: () {
+          onTap: () async {
+            await AuthService.instance.logout();
+            if (!context.mounted) return;
             Navigator.pushAndRemoveUntil(
               context,
               MaterialPageRoute(builder: (_) => const LoginScreen()),
