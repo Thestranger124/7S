@@ -441,3 +441,95 @@ def test_owner_and_worker_effective_permissions(client):
     )
     assert worker_me.status_code == 200
     assert worker_me.json()["permissions"] == []
+
+
+def test_registration_limits_default_to_unlimited(client):
+    for index in range(2):
+        response = client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"unlimited-{uuid4().hex[:8]}@example.com",
+                "full_name": f"Unlimited Worker {index}",
+                "password": "WorkerTestPassword123!",
+            },
+        )
+        assert response.status_code == 201
+        assert response.json()["role"] == "worker"
+
+
+def test_total_user_registration_limit(client):
+    headers = owner_headers(client)
+
+    updated = client.patch(
+        "/api/v1/owner/settings/max_total_users",
+        headers=headers,
+        json={"value": 1},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["setting_value"] == 1
+
+    response = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"blocked-total-{uuid4().hex[:8]}@example.com",
+            "full_name": "Blocked Worker",
+            "password": "WorkerTestPassword123!",
+        },
+    )
+    assert response.status_code == 403
+    assert "total user" in response.json()["detail"].lower()
+
+
+def test_worker_registration_limit(client):
+    headers = owner_headers(client)
+
+    updated = client.patch(
+        "/api/v1/owner/settings/max_workers",
+        headers=headers,
+        json={"value": 1},
+    )
+    assert updated.status_code == 200
+
+    first = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"allowed-{uuid4().hex[:8]}@example.com",
+            "full_name": "Allowed Worker",
+            "password": "WorkerTestPassword123!",
+        },
+    )
+    assert first.status_code == 201
+
+    second = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"blocked-{uuid4().hex[:8]}@example.com",
+            "full_name": "Blocked Worker",
+            "password": "WorkerTestPassword123!",
+        },
+    )
+    assert second.status_code == 403
+    assert "worker" in second.json()["detail"].lower()
+
+
+def test_registration_limit_setting_validation(client):
+    headers = owner_headers(client)
+
+    # Zero means unlimited and is a valid setting.
+    for key in ("max_total_users", "max_workers", "max_employers"):
+        valid = client.patch(
+            f"/api/v1/owner/settings/{key}",
+            headers=headers,
+            json={"value": 0},
+        )
+        assert valid.status_code == 200
+        assert valid.json()["setting_value"] == 0
+
+    # Negative, fractional and boolean values must be rejected.
+    for value in (-1, 1.5, True):
+        invalid = client.patch(
+            "/api/v1/owner/settings/max_workers",
+            headers=headers,
+            json={"value": value},
+        )
+        assert invalid.status_code == 422

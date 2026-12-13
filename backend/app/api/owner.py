@@ -158,6 +158,12 @@ BOOLEAN_SETTING_KEYS = {
     "job_auto_approval_enabled",
 }
 
+INTEGER_SETTING_KEYS = {
+    "max_total_users",
+    "max_workers",
+    "max_employers",
+}
+
 
 def validate_platform_setting(key: str, value: object) -> None:
     if key not in DEFAULT_PLATFORM_SETTINGS:
@@ -180,6 +186,13 @@ def validate_platform_setting(key: str, value: object) -> None:
             status_code=422,
             detail="This setting requires a boolean value.",
         )
+
+    elif key in INTEGER_SETTING_KEYS:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise HTTPException(
+                status_code=422,
+                detail="Registration limit must be a non-negative integer; 0 means unlimited.",
+            )
 
 
 @router.get(
@@ -222,11 +235,12 @@ def update_platform_setting(
         )
 
     old_value = setting.setting_value
-    new_value = (
-        float(data.value)
-        if setting_key in PERCENT_SETTING_KEYS
-        else data.value
-    )
+    if setting_key in PERCENT_SETTING_KEYS:
+        new_value = float(data.value)
+    elif setting_key in INTEGER_SETTING_KEYS:
+        new_value = int(data.value)
+    else:
+        new_value = data.value
 
     setting.setting_value = new_value
     setting.updated_by = current_user.id

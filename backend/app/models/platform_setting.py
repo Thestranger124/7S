@@ -15,6 +15,9 @@ DEFAULT_PLATFORM_SETTINGS = {
     "maintenance_mode": False,
     "employer_registration_enabled": True,
     "job_auto_approval_enabled": False,
+    "max_total_users": 0,
+    "max_workers": 0,
+    "max_employers": 0,
 }
 
 

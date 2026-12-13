@@ -2,7 +2,7 @@ import jwt
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,7 +14,7 @@ from backend.app.core.security import (
     hash_password,
     verify_password,
 )
-from backend.app.models import User, UserRole
+from backend.app.models import PlatformSetting, User, UserRole
 from backend.app.schemas.auth import (
     LoginRequest,
     RegisterRequest,
@@ -44,6 +44,52 @@ def register(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="An account with this email already exists",
+        )
+
+    # Lock the total-user setting row to serialize concurrent registrations
+    # on databases that support SELECT FOR UPDATE (including PostgreSQL).
+    total_limit_setting = db.scalar(
+        select(PlatformSetting)
+        .where(PlatformSetting.setting_key == "max_total_users")
+        .with_for_update()
+    )
+    total_limit = (
+        total_limit_setting.setting_value
+        if total_limit_setting is not None
+        else 0
+    )
+
+    worker_limit_setting = db.scalar(
+        select(PlatformSetting).where(
+            PlatformSetting.setting_key == "max_workers"
+        )
+    )
+    worker_limit = (
+        worker_limit_setting.setting_value
+        if worker_limit_setting is not None
+        else 0
+    )
+
+    total_users = db.scalar(
+        select(func.count()).select_from(User)
+    ) or 0
+
+    workers = db.scalar(
+        select(func.count())
+        .select_from(User)
+        .where(User.role == UserRole.WORKER)
+    ) or 0
+
+    if total_limit and total_users >= total_limit:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The platform has reached its total user registration limit.",
+        )
+
+    if worker_limit and workers >= worker_limit:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="The platform has reached its Worker registration limit.",
         )
 
     user = User(
