@@ -22,7 +22,6 @@ def _storage_config() -> tuple[str, str, str]:
 
 def _headers(key: str, content_type: str | None = None) -> dict[str, str]:
     headers = {
-        "Authorization": f"Bearer {key}",
         "apikey": key,
     }
     if content_type:
