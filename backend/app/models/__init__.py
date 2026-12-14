@@ -8,6 +8,8 @@ from backend.app.models.user_permission import (
 )
 
 __all__ = [
+    "Job",
+    "JobStatus",
     "Company",
     "CompanyStatus",
     "AuditLog",
@@ -17,3 +19,5 @@ __all__ = [
     "UserPermission",
     "AVAILABLE_PERMISSIONS",
 ]
+
+from backend.app.models.job import Job, JobStatus

@@ -858,3 +858,334 @@ def test_employer_cannot_access_owner_company_management(client):
         json={"status": "approved"},
     )
     assert review.status_code == 403
+
+
+def job_payload(company_id, title="Python Developer"):
+    return {
+        "company_id": company_id,
+        "title": title,
+        "description": "Build and maintain backend services for our platform.",
+        "location": "Yangon, Myanmar",
+        "employment_type": "Full-time",
+        "requirements": "Python and FastAPI experience.",
+        "salary_min": 500000,
+        "salary_max": 1000000,
+        "salary_currency": "MMK",
+    }
+
+
+def create_approved_company(client, employer_headers, name="Approved Job Company"):
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer_headers,
+        json=company_payload(name),
+    )
+    assert created.status_code == 201
+
+    company_id = created.json()["id"]
+    owner = owner_headers(client)
+
+    approved = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    return company_id
+
+
+def register_staff_headers(client, permissions=None):
+    email = f"staff-{uuid4().hex[:8]}@example.com"
+    password = "StaffTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Job Review Staff",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+    user_id = register.json()["id"]
+
+    owner = owner_headers(client)
+    role = client.patch(
+        f"/api/v1/owner/users/{user_id}/role",
+        headers=owner,
+        json={"role": "staff"},
+    )
+    assert role.status_code == 200
+
+    assigned = client.put(
+        f"/api/v1/owner/users/{user_id}/permissions",
+        headers=owner,
+        json={"permissions": permissions or []},
+    )
+    assert assigned.status_code == 200
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+
+def test_employer_cannot_post_job_for_unapproved_company(client):
+    employer = register_employer_headers(client)
+
+    company = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Pending Job Company"),
+    )
+    assert company.status_code == 201
+
+    response = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company.json()["id"]),
+    )
+    assert response.status_code == 403
+
+
+def test_job_creation_requires_approved_company_and_owner_review(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id),
+    )
+    assert created.status_code == 201
+    assert created.json()["status"] == "pending"
+
+    job_id = created.json()["id"]
+    owner = owner_headers(client)
+
+    queue = client.get("/api/v1/jobs/review-queue", headers=owner)
+    assert queue.status_code == 200
+    assert any(item["id"] == job_id for item in queue.json())
+
+    approved = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["reviewed_by"] is not None
+
+    second_review = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={"status": "rejected", "rejection_reason": "Not needed."},
+    )
+    assert second_review.status_code == 409
+
+
+def test_job_rejection_requires_reason(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Rejected Job"),
+    )
+    assert created.status_code == 201
+
+    owner = owner_headers(client)
+    job_id = created.json()["id"]
+
+    missing_reason = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={"status": "rejected"},
+    )
+    assert missing_reason.status_code == 422
+
+    rejected = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={
+            "status": "rejected",
+            "rejection_reason": "The job information is incomplete.",
+        },
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "rejected"
+
+
+def test_employer_job_isolation_and_content_update_requires_review(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Original Job"),
+    )
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+
+    other_employer = register_employer_headers(client)
+
+    hidden = client.patch(
+        f"/api/v1/jobs/{job_id}",
+        headers=other_employer,
+        json={"title": "Unauthorized Change"},
+    )
+    assert hidden.status_code == 404
+
+    owner = owner_headers(client)
+    approved = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+
+    updated = client.patch(
+        f"/api/v1/jobs/{job_id}",
+        headers=employer,
+        json={"title": "Updated Job Title"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "pending"
+    assert updated.json()["reviewed_by"] is None
+
+
+def test_public_jobs_only_show_approved_active_jobs(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    first = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Public Approved Job"),
+    )
+    second = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Inactive Approved Job"),
+    )
+    assert first.status_code == 201
+    assert second.status_code == 201
+
+    owner = owner_headers(client)
+    for response in (first, second):
+        approved = client.patch(
+            f"/api/v1/jobs/{response.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    deactivated = client.patch(
+        f"/api/v1/jobs/{second.json()['id']}",
+        headers=employer,
+        json={"is_active": False},
+    )
+    assert deactivated.status_code == 200
+    assert deactivated.json()["status"] == "approved"
+
+    public = client.get("/api/v1/jobs")
+    assert public.status_code == 200
+    public_ids = {item["id"] for item in public.json()}
+    assert first.json()["id"] in public_ids
+    assert second.json()["id"] not in public_ids
+
+
+def test_staff_requires_jobs_approve_permission(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Staff Review Job"),
+    )
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+
+    staff_without_permission = register_staff_headers(client)
+    denied = client.get(
+        "/api/v1/jobs/review-queue",
+        headers=staff_without_permission,
+    )
+    assert denied.status_code == 403
+
+    staff_with_permission = register_staff_headers(
+        client,
+        permissions=["jobs.approve"],
+    )
+    queue = client.get(
+        "/api/v1/jobs/review-queue",
+        headers=staff_with_permission,
+    )
+    assert queue.status_code == 200
+    assert any(item["id"] == job_id for item in queue.json())
+
+    approved = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=staff_with_permission,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "approved"
+
+
+def test_job_auto_approval_setting(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    setting = client.patch(
+        "/api/v1/owner/settings/job_auto_approval_enabled",
+        headers=owner,
+        json={"value": True},
+    )
+    assert setting.status_code == 200
+    assert setting.json()["setting_value"] is True
+
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Automatically Approved Job"),
+    )
+    assert created.status_code == 201
+    assert created.json()["status"] == "approved"
+
+
+def test_worker_cannot_create_or_review_jobs(client):
+    email = f"worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Job Access Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    worker = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    create = client.post(
+        "/api/v1/jobs",
+        headers=worker,
+        json=job_payload(str(uuid4())),
+    )
+    assert create.status_code == 403
+
+    queue = client.get("/api/v1/jobs/review-queue", headers=worker)
+    assert queue.status_code == 403
