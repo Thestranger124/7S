@@ -1402,3 +1402,133 @@ def test_non_worker_cannot_apply_and_non_employer_cannot_review(client):
         json={"job_id": job_id},
     )
     assert employer_apply.status_code == 403
+
+
+def worker_headers(client):
+    email = f"media-worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Media Test Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+    return {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+
+def test_worker_media_upload_list_and_delete(client, monkeypatch):
+    from backend.app.api import media
+
+    uploaded = []
+    deleted = []
+
+    def fake_upload(path, content, content_type):
+        uploaded.append((path, content, content_type))
+
+    def fake_delete(path):
+        deleted.append(path)
+
+    monkeypatch.setattr(media, "upload_object", fake_upload)
+    monkeypatch.setattr(media, "delete_object", fake_delete)
+
+    headers = worker_headers(client)
+    png = b"\x89PNG\r\n\x1a\n"
+
+    response = client.post(
+        "/api/v1/media/upload",
+        headers=headers,
+        data={
+            "purpose": "worker_portfolio",
+            "caption": "Portfolio sample",
+        },
+        files={"file": ("portfolio.png", png, "image/png")},
+    )
+
+    assert response.status_code == 201, response.text
+    asset = response.json()
+    assert asset["purpose"] == "worker_portfolio"
+    assert asset["visibility"] == "private"
+    assert asset["status"] == "pending"
+    assert asset["original_filename"] == "portfolio.png"
+    assert len(uploaded) == 1
+
+    listing = client.get("/api/v1/media/mine", headers=headers)
+    assert listing.status_code == 200
+    assert len(listing.json()) == 1
+    assert listing.json()[0]["id"] == asset["id"]
+
+    deletion = client.delete(
+        f"/api/v1/media/{asset['id']}",
+        headers=headers,
+    )
+    assert deletion.status_code == 204
+    assert len(deleted) == 1
+
+    listing_after_delete = client.get(
+        "/api/v1/media/mine",
+        headers=headers,
+    )
+    assert listing_after_delete.status_code == 200
+    assert listing_after_delete.json() == []
+
+
+def test_worker_cannot_upload_owner_ad_media(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(
+        media,
+        "upload_object",
+        lambda *args, **kwargs: None,
+    )
+
+    response = client.post(
+        "/api/v1/media/upload",
+        headers=worker_headers(client),
+        data={"purpose": "platform_ad"},
+        files={
+            "file": (
+                "ad.png",
+                b"\x89PNG\r\n\x1a\n",
+                "image/png",
+            )
+        },
+    )
+
+    assert response.status_code == 403
+
+
+def test_media_upload_rejects_invalid_file_signature(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(
+        media,
+        "upload_object",
+        lambda *args, **kwargs: None,
+    )
+
+    response = client.post(
+        "/api/v1/media/upload",
+        headers=worker_headers(client),
+        data={"purpose": "worker_portfolio"},
+        files={
+            "file": (
+                "fake.png",
+                b"this is not a PNG file",
+                "image/png",
+            )
+        },
+    )
+
+    assert response.status_code == 400

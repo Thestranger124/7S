@@ -1,7 +1,7 @@
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     cors_origins: str = ""
     rate_limit_enabled: bool = True
     rate_limit_storage_uri: str = "memory://"
+    supabase_url: str | None = None
+    supabase_service_role_key: SecretStr | None = None
+    supabase_storage_bucket: str = "7stars-media"
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -60,6 +63,16 @@ class Settings(BaseSettings):
             storage_scheme = urlparse(self.rate_limit_storage_uri).scheme
             if storage_scheme not in {"redis", "rediss"}:
                 raise ValueError("Production requires Redis rate-limit storage")
+
+        if bool(self.supabase_url) != bool(self.supabase_service_role_key):
+            raise ValueError(
+                "Supabase URL and service role key must be configured together"
+            )
+
+        if self.supabase_url:
+            parsed_supabase_url = urlparse(self.supabase_url)
+            if parsed_supabase_url.scheme != "https" or not parsed_supabase_url.netloc:
+                raise ValueError("Supabase URL must be a valid HTTPS URL")
 
         return self
 

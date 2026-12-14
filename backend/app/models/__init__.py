@@ -9,6 +9,10 @@ from backend.app.models.user_permission import (
 )
 
 __all__ = [
+    "MediaAsset",
+    "MediaPurpose",
+    "MediaVisibility",
+    "MediaStatus",
     "ApplicationStatus",
     "JobApplication",
     "Job",
@@ -24,3 +28,4 @@ __all__ = [
 ]
 
 from backend.app.models.job import Job, JobStatus
+from backend.app.models.media_asset import MediaAsset, MediaPurpose, MediaVisibility, MediaStatus
