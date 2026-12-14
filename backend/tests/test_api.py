@@ -1189,3 +1189,216 @@ def test_worker_cannot_create_or_review_jobs(client):
 
     queue = client.get("/api/v1/jobs/review-queue", headers=worker)
     assert queue.status_code == 403
+
+
+def register_worker_headers(client):
+    email = f"application-worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Application Test Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+
+    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+
+def create_approved_job(client, employer_headers, title="Application Test Job"):
+    company_id = create_approved_company(
+        client,
+        employer_headers,
+        name=f"Application Company {uuid4().hex[:6]}",
+    )
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer_headers,
+        json=job_payload(company_id, title),
+    )
+    assert created.status_code == 201
+
+    job_id = created.json()["id"]
+    approved = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner_headers(client),
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    return job_id
+
+
+def test_worker_can_apply_and_view_own_application(client):
+    employer = register_employer_headers(client)
+    job_id = create_approved_job(client, employer)
+    worker = register_worker_headers(client)
+
+    applied = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={
+            "job_id": job_id,
+            "resume_text": "Python and FastAPI developer with three years of experience.",
+            "cover_letter": "I am interested in this position.",
+        },
+    )
+    assert applied.status_code == 201
+    assert applied.json()["job_id"] == job_id
+    assert applied.json()["status"] == "pending"
+    assert applied.json()["resume_text"].startswith("Python")
+    assert applied.json()["cover_letter"] == "I am interested in this position."
+
+    mine = client.get("/api/v1/applications/mine", headers=worker)
+    assert mine.status_code == 200
+    assert len(mine.json()) == 1
+    assert mine.json()[0]["id"] == applied.json()["id"]
+
+
+def test_worker_cannot_apply_twice_to_same_job(client):
+    employer = register_employer_headers(client)
+    job_id = create_approved_job(client, employer)
+    worker = register_worker_headers(client)
+
+    payload = {"job_id": job_id, "cover_letter": "My application."}
+
+    first = client.post("/api/v1/applications", headers=worker, json=payload)
+    assert first.status_code == 201
+
+    duplicate = client.post("/api/v1/applications", headers=worker, json=payload)
+    assert duplicate.status_code == 409
+
+
+def test_worker_cannot_apply_to_pending_or_inactive_job(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    pending = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Pending Application Job"),
+    )
+    assert pending.status_code == 201
+
+    approved_job_id = create_approved_job(
+        client, employer, "Inactive Application Job"
+    )
+    deactivated = client.patch(
+        f"/api/v1/jobs/{approved_job_id}",
+        headers=employer,
+        json={"is_active": False},
+    )
+    assert deactivated.status_code == 200
+
+    worker = register_worker_headers(client)
+
+    for job_id in (pending.json()["id"], approved_job_id):
+        response = client.post(
+            "/api/v1/applications",
+            headers=worker,
+            json={"job_id": job_id},
+        )
+        assert response.status_code == 404
+
+
+def test_employer_can_only_view_and_review_own_job_applications(client):
+    employer_one = register_employer_headers(client)
+    employer_two = register_employer_headers(client)
+
+    job_one = create_approved_job(client, employer_one, "Employer One Job")
+    job_two = create_approved_job(client, employer_two, "Employer Two Job")
+
+    worker = register_worker_headers(client)
+
+    application_one = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={"job_id": job_one, "cover_letter": "First application."},
+    )
+    application_two = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={"job_id": job_two, "cover_letter": "Second application."},
+    )
+    assert application_one.status_code == 201
+    assert application_two.status_code == 201
+
+    own_list = client.get(
+        "/api/v1/applications/employer",
+        headers=employer_one,
+    )
+    assert own_list.status_code == 200
+    assert [item["id"] for item in own_list.json()] == [
+        application_one.json()["id"]
+    ]
+
+    foreign_review = client.patch(
+        f"/api/v1/applications/{application_one.json()['id']}/review",
+        headers=employer_two,
+        json={"status": "rejected"},
+    )
+    assert foreign_review.status_code == 404
+
+    reviewed = client.patch(
+        f"/api/v1/applications/{application_one.json()['id']}/review",
+        headers=employer_one,
+        json={
+            "status": "shortlisted",
+            "employer_note": "Please attend an interview.",
+        },
+    )
+    assert reviewed.status_code == 200
+    assert reviewed.json()["status"] == "shortlisted"
+    assert reviewed.json()["employer_note"] == "Please attend an interview."
+    assert reviewed.json()["reviewed_by"] is not None
+
+    hired = client.patch(
+        f"/api/v1/applications/{application_one.json()['id']}/review",
+        headers=employer_one,
+        json={"status": "hired"},
+    )
+    assert hired.status_code == 200
+    assert hired.json()["status"] == "hired"
+
+    finalized = client.patch(
+        f"/api/v1/applications/{application_one.json()['id']}/review",
+        headers=employer_one,
+        json={"status": "rejected"},
+    )
+    assert finalized.status_code == 409
+
+    worker_list = client.get("/api/v1/applications/mine", headers=worker)
+    assert worker_list.status_code == 200
+    worker_statuses = {
+        item["id"]: item["status"] for item in worker_list.json()
+    }
+    assert worker_statuses[application_one.json()["id"]] == "hired"
+    assert worker_statuses[application_two.json()["id"]] == "pending"
+
+
+def test_non_worker_cannot_apply_and_non_employer_cannot_review(client):
+    employer = register_employer_headers(client)
+    job_id = create_approved_job(client, employer)
+    worker = register_worker_headers(client)
+
+    worker_review = client.patch(
+        f"/api/v1/applications/{uuid4()}/review",
+        headers=worker,
+        json={"status": "rejected"},
+    )
+    assert worker_review.status_code == 403
+
+    employer_apply = client.post(
+        "/api/v1/applications",
+        headers=employer,
+        json={"job_id": job_id},
+    )
+    assert employer_apply.status_code == 403

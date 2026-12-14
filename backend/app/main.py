@@ -4,6 +4,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from backend.app.api.auth import router as auth_router
+from backend.app.api.applications import router as applications_router
 from backend.app.api.jobs import router as jobs_router
 from backend.app.api.companies import router as companies_router, owner_router as owner_companies_router
 from backend.app.api.owner import router as owner_router
@@ -53,3 +54,5 @@ async def health():
     }
 
 app.include_router(jobs_router)
+
+app.include_router(applications_router)

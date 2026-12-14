@@ -1,3 +1,4 @@
+from backend.app.models.application import JobApplication, ApplicationStatus
 from backend.app.models.company import Company, CompanyStatus
 from backend.app.models.audit_log import AuditLog
 from backend.app.models.platform_setting import PlatformSetting
@@ -8,6 +9,8 @@ from backend.app.models.user_permission import (
 )
 
 __all__ = [
+    "ApplicationStatus",
+    "JobApplication",
     "Job",
     "JobStatus",
     "Company",
