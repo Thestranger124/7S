@@ -12,10 +12,26 @@ from backend.app.schemas.company import (
     CompanyResponse,
     CompanyReviewRequest,
     CompanyReviewStatus,
+    PublicCompanyResponse,
 )
 
 router = APIRouter(prefix="/api/v1/companies", tags=["Companies"])
 owner_router = APIRouter(prefix="/api/v1/owner/companies", tags=["Owner Companies"])
+
+
+@router.get("", response_model=list[PublicCompanyResponse])
+def list_public_companies(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=20, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    return db.scalars(
+        select(Company)
+        .where(Company.status == CompanyStatus.APPROVED)
+        .order_by(Company.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+    ).all()
 
 
 @router.post(

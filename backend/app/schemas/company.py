@@ -38,6 +38,18 @@ class CompanyResponse(BaseModel):
     updated_at: datetime
 
 
+class PublicCompanyResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    business_type: str
+    address: str
+    description: str | None
+    logo_url: str | None
+    created_at: datetime
+
+
 class CompanyReviewStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"

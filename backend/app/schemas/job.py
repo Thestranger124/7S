@@ -77,6 +77,22 @@ class JobResponse(BaseModel):
     updated_at: datetime
 
 
+class PublicJobResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    company_id: str
+    title: str
+    description: str
+    location: str
+    employment_type: str
+    requirements: str | None
+    salary_min: float | None
+    salary_max: float | None
+    salary_currency: str
+    created_at: datetime
+
+
 class JobReviewStatus(str, Enum):
     APPROVED = "approved"
     REJECTED = "rejected"

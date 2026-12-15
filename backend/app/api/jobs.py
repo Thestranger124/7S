@@ -19,6 +19,7 @@ from backend.app.models import (
 from backend.app.schemas.job import (
     JobCreateRequest,
     JobResponse,
+    PublicJobResponse,
     JobReviewRequest,
     JobReviewStatus,
     JobUpdateRequest,
@@ -27,7 +28,7 @@ from backend.app.schemas.job import (
 router = APIRouter(prefix="/api/v1/jobs", tags=["Jobs"])
 
 
-@router.get("", response_model=list[JobResponse])
+@router.get("", response_model=list[PublicJobResponse])
 def list_public_jobs(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
@@ -35,9 +36,11 @@ def list_public_jobs(
 ):
     return db.scalars(
         select(Job)
+        .join(Company, Job.company_id == Company.id)
         .where(
             Job.status == JobStatus.APPROVED,
             Job.is_active.is_(True),
+            Company.status == CompanyStatus.APPROVED,
         )
         .order_by(Job.created_at.desc())
         .offset(skip)
@@ -260,6 +263,23 @@ def list_jobs_for_review(
         .offset(skip)
         .limit(limit)
     ).all()
+
+
+@router.get("/{job_id}", response_model=PublicJobResponse)
+def get_public_job(job_id: str, db: Session = Depends(get_db)):
+    job = db.scalar(
+        select(Job)
+        .join(Company, Job.company_id == Company.id)
+        .where(
+            Job.id == job_id,
+            Job.status == JobStatus.APPROVED,
+            Job.is_active.is_(True),
+            Company.status == CompanyStatus.APPROVED,
+        )
+    )
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found.")
+    return job
 
 
 @router.patch("/{job_id}/review", response_model=JobResponse)
