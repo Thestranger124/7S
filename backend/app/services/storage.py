@@ -1,4 +1,4 @@
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import HTTPException, status
@@ -21,12 +21,78 @@ def _storage_config() -> tuple[str, str, str]:
 
 
 def _headers(key: str, content_type: str | None = None) -> dict[str, str]:
-    headers = {
-        "apikey": key,
-    }
+    headers = {"apikey": key}
     if content_type:
         headers["Content-Type"] = content_type
     return headers
+
+
+def _invalid_signed_url() -> HTTPException:
+    return HTTPException(
+        status_code=502,
+        detail="Media storage returned an invalid signed URL.",
+    )
+
+
+def _validate_signed_url(base_url: str, signed_path: str, bucket: str) -> str:
+    if (
+        not signed_path
+        or any(ord(char) <= 32 or ord(char) == 127 for char in signed_path)
+        or "\\" in signed_path
+    ):
+        raise _invalid_signed_url()
+
+    try:
+        base = urlsplit(base_url)
+        parsed = urlsplit(signed_path)
+        bucket_prefix = f"/storage/v1/object/sign/{quote(bucket, safe='')}/"
+
+        if (
+            base.scheme != "https"
+            or not base.hostname
+            or base.username is not None
+            or base.password is not None
+            or base.query
+            or base.fragment
+        ):
+            raise _invalid_signed_url()
+
+        if parsed.scheme or parsed.netloc:
+            if (
+                parsed.scheme.lower() != "https"
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.fragment
+                or parsed.hostname.lower() != base.hostname.lower()
+                or (parsed.port or 443) != (base.port or 443)
+                or not parsed.path.startswith(bucket_prefix)
+            ):
+                raise _invalid_signed_url()
+
+            return signed_path
+
+        if parsed.fragment or parsed.path.startswith("//"):
+            raise _invalid_signed_url()
+
+        if parsed.path.startswith(bucket_prefix):
+            return f"{base_url}{signed_path}"
+
+        if parsed.path.startswith(("/object/sign/", "object/sign/")):
+            path = parsed.path
+            if not path.startswith("/"):
+                path = f"/{path}"
+            expected_prefix = f"/object/sign/{quote(bucket, safe='')}/"
+            if not path.startswith(expected_prefix):
+                raise _invalid_signed_url()
+            return f"{base_url}/storage/v1{path}" + (
+                f"?{parsed.query}" if parsed.query else ""
+            )
+
+        raise _invalid_signed_url()
+
+    except ValueError as exc:
+        raise _invalid_signed_url() from exc
 
 
 def upload_object(
@@ -70,7 +136,8 @@ def delete_object(object_path: str) -> None:
 
     try:
         with httpx.Client(timeout=30.0) as client:
-            response = client.delete(
+            response = client.request(
+                "DELETE",
                 f"{base_url}/storage/v1/object/{bucket}",
                 json={"prefixes": [object_path]},
                 headers=_headers(key, "application/json"),
@@ -109,19 +176,20 @@ def create_signed_url(
                 headers=_headers(key, "application/json"),
             )
             response.raise_for_status()
-            result = response.json()
+
+            try:
+                result = response.json()
+            except (ValueError, TypeError) as exc:
+                raise _invalid_signed_url() from exc
+
+        if not isinstance(result, dict):
+            raise _invalid_signed_url()
 
         signed_path = result.get("signedURL")
-        if not isinstance(signed_path, str) or not signed_path:
-            raise HTTPException(
-                status_code=502,
-                detail="Media storage returned an invalid signed URL.",
-            )
+        if not isinstance(signed_path, str):
+            raise _invalid_signed_url()
 
-        if signed_path.startswith("http://") or signed_path.startswith("https://"):
-            return signed_path
-
-        return f"{base_url}/storage/v1{signed_path if signed_path.startswith('/') else '/' + signed_path}"
+        return _validate_signed_url(base_url, signed_path, bucket)
 
     except httpx.HTTPStatusError as exc:
         raise HTTPException(

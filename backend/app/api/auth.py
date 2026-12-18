@@ -17,6 +17,7 @@ from backend.app.core.security import (
 from backend.app.models import PlatformSetting, User, UserRole
 from backend.app.schemas.auth import (
     LoginRequest,
+    ProfileUpdateRequest,
     RegisterRequest,
     TokenResponse,
     UserResponse,
@@ -280,4 +281,34 @@ def get_current_user(
 
 @router.get("/me", response_model=UserResponse)
 def me(current_user: User = Depends(get_current_user)):
+    return current_user
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_me(
+    data: ProfileUpdateRequest,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    updates = data.model_dump(exclude_unset=True)
+
+    for field, value in updates.items():
+        if value is None:
+            if field in {"full_name", "phone_number"}:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{field} cannot be empty",
+                )
+            setattr(current_user, field, None)
+        elif isinstance(value, str):
+            value = value.strip()
+            if not value and field in {"full_name", "phone_number"}:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"{field} cannot be empty",
+                )
+            setattr(current_user, field, value or None)
+
+    db.commit()
+    db.refresh(current_user)
     return current_user

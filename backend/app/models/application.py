@@ -37,6 +37,7 @@ class JobApplication(Base):
         Index("ix_job_applications_worker_user_id", "worker_user_id"),
         Index("ix_job_applications_status", "status"),
         Index("ix_job_applications_created_at", "created_at"),
+        Index("ix_job_applications_resume_media_id", "resume_media_id"),
     )
 
     id: Mapped[str] = mapped_column(
@@ -53,6 +54,11 @@ class JobApplication(Base):
         nullable=False,
     )
     resume_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resume_media_id: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("media_assets.id", ondelete="SET NULL"),
+        nullable=True,
+    )
     cover_letter: Mapped[str | None] = mapped_column(Text, nullable=True)
     status: Mapped[ApplicationStatus] = mapped_column(
         SQLAlchemyEnum(

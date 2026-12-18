@@ -20,6 +20,7 @@ from backend.app.core.database import Base
 class MediaPurpose(str, Enum):
     WORKER_AVATAR = "worker_avatar"
     WORKER_PORTFOLIO = "worker_portfolio"
+    WORKER_VIDEO = "worker_video"
     RESUME = "resume"
     COMPANY_LOGO = "company_logo"
     COMPANY_GALLERY = "company_gallery"
@@ -49,6 +50,9 @@ class MediaAsset(Base):
     )
     owner_user_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    company_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("companies.id", ondelete="SET NULL"), nullable=True
     )
     bucket: Mapped[str] = mapped_column(String(100), nullable=False)
     object_path: Mapped[str] = mapped_column(
@@ -116,6 +120,7 @@ class MediaAsset(Base):
     __table_args__ = (
         CheckConstraint("size_bytes > 0", name="ck_media_assets_positive_size"),
         Index("ix_media_assets_owner_user_id", "owner_user_id"),
+        Index("ix_media_assets_company_id", "company_id"),
         Index("ix_media_assets_purpose_status", "purpose", "status"),
         Index("ix_media_assets_visibility_status", "visibility", "status"),
     )

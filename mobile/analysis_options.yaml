@@ -13,6 +13,8 @@ analyzer:
   exclude:
     - build/**
     - android/**
+    - ../backups/**
+    - ../.security_backup/**
 
 linter:
   # The lint rules applied to this project can be customized in the

@@ -2,6 +2,21 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from datetime import datetime, timezone
+from backend.app.models.media_asset import (
+    MediaAsset,
+    MediaPurpose,
+    MediaStatus,
+    MediaVisibility,
+)
+from backend.app.schemas.media import (
+    OwnerMediaAssetResponse,
+    MediaReviewRequest,
+    MediaPreviewResponse,
+)
+from backend.app.services.storage import create_signed_url
+
+
 from backend.app.core.database import get_db
 from backend.app.core.permissions import require_owner
 from backend.app.models import (
@@ -376,3 +391,177 @@ def update_user_permissions(
         .where(UserPermission.user_id == user.id)
         .order_by(UserPermission.permission_key)
     ).all()
+
+
+# Owner-only Media Moderation
+
+@router.get(
+    "/media",
+    response_model=list[OwnerMediaAssetResponse],
+)
+def list_media_for_review(
+    media_status: MediaStatus = Query(default=MediaStatus.PENDING, alias="status"),
+    purpose: MediaPurpose | None = Query(default=None),
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=50, ge=1, le=100),
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    query = select(MediaAsset).where(MediaAsset.deleted_at.is_(None))
+    query = query.where(MediaAsset.status == media_status)
+
+    if purpose is not None:
+        query = query.where(MediaAsset.purpose == purpose)
+
+    return db.scalars(
+        query.order_by(MediaAsset.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+    ).all()
+
+
+@router.get(
+    "/media/{media_id}/preview",
+    response_model=MediaPreviewResponse,
+)
+def preview_media(
+    media_id: str,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    asset = db.scalar(
+        select(MediaAsset).where(
+            MediaAsset.id == media_id,
+            MediaAsset.deleted_at.is_(None),
+        )
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Media not found.")
+
+    signed_url = create_signed_url(asset.object_path, expires_in=300)
+
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_user_id=asset.owner_user_id,
+            action="media.previewed",
+            details={
+                "media_id": asset.id,
+                "purpose": asset.purpose.value,
+                "status": asset.status.value,
+            },
+        )
+    )
+    db.commit()
+
+    return MediaPreviewResponse(
+        signed_url=signed_url,
+        expires_in=300,
+    )
+
+
+@router.patch(
+    "/media/{media_id}/review",
+    response_model=OwnerMediaAssetResponse,
+)
+def review_media(
+    media_id: str,
+    data: MediaReviewRequest,
+    current_user: User = Depends(require_owner),
+    db: Session = Depends(get_db),
+):
+    if data.status == MediaStatus.PENDING:
+        raise HTTPException(
+            status_code=422,
+            detail="Media can only be approved or rejected.",
+        )
+
+    rejection_reason = (
+        data.rejection_reason.strip()
+        if data.rejection_reason is not None
+        else None
+    )
+
+    if data.status == MediaStatus.REJECTED and not rejection_reason:
+        raise HTTPException(
+            status_code=422,
+            detail="A rejection reason is required.",
+        )
+
+    if data.status == MediaStatus.APPROVED and rejection_reason:
+        raise HTTPException(
+            status_code=422,
+            detail="Rejection reason is only allowed when rejecting media.",
+        )
+
+    try:
+        asset = db.scalar(
+            select(MediaAsset)
+            .where(
+                MediaAsset.id == media_id,
+                MediaAsset.deleted_at.is_(None),
+            )
+            .with_for_update()
+        )
+
+        if asset is None:
+            raise HTTPException(status_code=404, detail="Media not found.")
+
+        if asset.status != MediaStatus.PENDING:
+            raise HTTPException(
+                status_code=409,
+                detail="Only pending media can be reviewed.",
+            )
+
+        now = datetime.now(timezone.utc)
+        asset.status = data.status
+
+        # Only approved profile/company presentation media becomes public.
+        # CVs/resumes and all rejected files remain private.
+        public_purposes = {
+            MediaPurpose.WORKER_AVATAR,
+            MediaPurpose.WORKER_PORTFOLIO,
+            MediaPurpose.WORKER_VIDEO,
+            MediaPurpose.COMPANY_LOGO,
+            MediaPurpose.COMPANY_GALLERY,
+        }
+        if (
+            data.status == MediaStatus.APPROVED
+            and asset.purpose in public_purposes
+        ):
+            asset.visibility = MediaVisibility.PUBLIC
+        else:
+            asset.visibility = MediaVisibility.PRIVATE
+
+        asset.reviewed_by = current_user.id
+        asset.reviewed_at = now
+        asset.rejection_reason = rejection_reason
+
+        db.add(
+            AuditLog(
+                actor_user_id=current_user.id,
+                target_user_id=asset.owner_user_id,
+                action=(
+                    "media.approved"
+                    if data.status == MediaStatus.APPROVED
+                    else "media.rejected"
+                ),
+                details={
+                    "media_id": asset.id,
+                    "purpose": asset.purpose.value,
+                    "status": data.status.value,
+                    "rejection_reason": rejection_reason,
+                },
+            )
+        )
+
+        db.commit()
+        db.refresh(asset)
+        return asset
+
+    except HTTPException:
+        db.rollback()
+        raise
+    except Exception:
+        db.rollback()
+        raise

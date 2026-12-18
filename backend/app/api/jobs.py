@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+import math
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
@@ -32,9 +33,18 @@ router = APIRouter(prefix="/api/v1/jobs", tags=["Jobs"])
 def list_public_jobs(
     skip: int = Query(default=0, ge=0),
     limit: int = Query(default=20, ge=1, le=100),
+    latitude: float | None = Query(default=None, ge=-90, le=90),
+    longitude: float | None = Query(default=None, ge=-180, le=180),
+    radius_km: float = Query(default=25, ge=1, le=500),
     db: Session = Depends(get_db),
 ):
-    return db.scalars(
+    if (latitude is None) != (longitude is None):
+        raise HTTPException(
+            status_code=422,
+            detail="latitude and longitude must be provided together.",
+        )
+
+    statement = (
         select(Job)
         .join(Company, Job.company_id == Company.id)
         .where(
@@ -42,7 +52,49 @@ def list_public_jobs(
             Job.is_active.is_(True),
             Company.status == CompanyStatus.APPROVED,
         )
-        .order_by(Job.created_at.desc())
+    )
+
+    if latitude is not None and longitude is not None:
+        lat_delta = radius_km / 111.045
+        lon_delta = min(
+            180.0,
+            radius_km / (
+                111.045 * max(abs(math.cos(math.radians(latitude))), 0.01)
+            ),
+        )
+        statement = statement.where(
+            Job.latitude.is_not(None),
+            Job.longitude.is_not(None),
+            Job.latitude >= max(-90.0, latitude - lat_delta),
+            Job.latitude <= min(90.0, latitude + lat_delta),
+            Job.longitude >= longitude - lon_delta,
+            Job.longitude <= longitude + lon_delta,
+        )
+
+        jobs = db.scalars(statement).all()
+
+        def distance_km(job):
+            lat1 = math.radians(latitude)
+            lat2 = math.radians(job.latitude)
+            dlat = lat2 - lat1
+            dlon = math.radians(job.longitude - longitude)
+            value = (
+                math.sin(dlat / 2) ** 2
+                + math.cos(lat1) * math.cos(lat2)
+                * math.sin(dlon / 2) ** 2
+            )
+            return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(value)))
+
+        nearby = [
+            (distance_km(job), job)
+            for job in jobs
+        ]
+        nearby = [item for item in nearby if item[0] <= radius_km]
+        nearby.sort(key=lambda item: item[0])
+        return [job for _, job in nearby[skip:skip + limit]]
+
+    return db.scalars(
+        statement.order_by(Job.created_at.desc())
         .offset(skip)
         .limit(limit)
     ).all()
@@ -70,6 +122,15 @@ def create_job(
     current_user: User = Depends(require_roles(UserRole.EMPLOYER)),
     db: Session = Depends(get_db),
 ):
+    if not current_user.profile_complete:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "message": "Complete your profile before posting jobs.",
+                "missing_fields": current_user.missing_fields,
+            },
+        )
+
     company = db.scalar(
         select(Company).where(
             Company.id == data.company_id,
@@ -106,6 +167,8 @@ def create_job(
         title=data.title.strip(),
         description=data.description.strip(),
         location=data.location.strip(),
+        latitude=data.latitude,
+        longitude=data.longitude,
         employment_type=data.employment_type.strip(),
         requirements=data.requirements.strip() if data.requirements else None,
         salary_min=data.salary_min,
@@ -195,6 +258,8 @@ def update_my_job(
         "title",
         "description",
         "location",
+        "latitude",
+        "longitude",
         "employment_type",
         "requirements",
         "salary_min",

@@ -12,8 +12,8 @@ from backend.app.core.database import get_db
 from backend.app.models import AuditLog, Company, MediaAsset, MediaPurpose
 from backend.app.models.media_asset import MediaStatus, MediaVisibility
 from backend.app.models.user import User, UserRole
-from backend.app.schemas.media import MediaAssetResponse
-from backend.app.services.storage import delete_object, upload_object
+from backend.app.schemas.media import MediaAssetResponse, MediaPreviewResponse
+from backend.app.services.storage import create_signed_url, delete_object, upload_object
 
 router = APIRouter(prefix="/api/v1/media", tags=["Media"])
 
@@ -25,10 +25,12 @@ IMAGE_TYPES = {
 
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
 MAX_PDF_BYTES = 10 * 1024 * 1024
+MAX_VIDEO_BYTES = 25 * 1024 * 1024
 
 WORKER_PURPOSES = {
     MediaPurpose.WORKER_AVATAR,
     MediaPurpose.WORKER_PORTFOLIO,
+    MediaPurpose.WORKER_VIDEO,
     MediaPurpose.RESUME,
 }
 EMPLOYER_PURPOSES = {
@@ -40,20 +42,48 @@ OWNER_PURPOSES = {
     MediaPurpose.SPONSOR_AD,
 }
 
+# Only these reviewed profile/company media types may be publicly previewed.
+# RESUME is deliberately excluded.
+PUBLIC_MEDIA_PURPOSES = {
+    MediaPurpose.WORKER_AVATAR,
+    MediaPurpose.WORKER_PORTFOLIO,
+    MediaPurpose.WORKER_VIDEO,
+    MediaPurpose.COMPANY_LOGO,
+    MediaPurpose.COMPANY_GALLERY,
+}
 
-def authorize_purpose(current_user: User, purpose: MediaPurpose, db: Session) -> None:
+
+def authorize_purpose(
+    current_user: User,
+    purpose: MediaPurpose,
+    company_id: str | None,
+    db: Session,
+) -> Company | None:
+    is_company_media = purpose in EMPLOYER_PURPOSES
+    if is_company_media and current_user.role == UserRole.OWNER:
+        raise HTTPException(status_code=403, detail="Owner cannot upload Employer company media.")
+    if is_company_media and current_user.role == UserRole.WORKER:
+        raise HTTPException(status_code=403, detail="Worker accounts cannot upload company media.")
+    if is_company_media and not company_id:
+        raise HTTPException(status_code=400, detail="company_id is required for company media.")
+    if not is_company_media and company_id is not None:
+        raise HTTPException(status_code=400, detail="company_id is only valid for company media.")
+
     if current_user.role == UserRole.OWNER:
-        return
+        return None
 
     if current_user.role == UserRole.WORKER and purpose in WORKER_PURPOSES:
-        return
+        return None
 
     if current_user.role == UserRole.EMPLOYER and purpose in EMPLOYER_PURPOSES:
         company = db.scalar(
-            select(Company.id).where(Company.owner_id == current_user.id)
+            select(Company).where(
+                Company.id == company_id,
+                Company.owner_id == current_user.id,
+            )
         )
         if company is not None:
-            return
+            return company
 
     raise HTTPException(
         status_code=403,
@@ -71,6 +101,15 @@ def validate_file(content: bytes, content_type: str, purpose: MediaPurpose) -> s
         if len(content) > MAX_PDF_BYTES or not content.startswith(b"%PDF-"):
             raise HTTPException(status_code=400, detail="Invalid or oversized PDF file.")
         return ".pdf"
+
+    if purpose == MediaPurpose.WORKER_VIDEO:
+        if content_type != "video/mp4":
+            raise HTTPException(status_code=415, detail="Worker videos must be MP4.")
+        if len(content) > MAX_VIDEO_BYTES:
+            raise HTTPException(status_code=413, detail="The video exceeds the 25 MB size limit.")
+        if len(content) < 12 or content[4:8] != b"ftyp":
+            raise HTTPException(status_code=400, detail="Invalid MP4 file signature.")
+        return ".mp4"
 
     if len(content) > MAX_IMAGE_BYTES:
         raise HTTPException(status_code=413, detail="The uploaded file exceeds the size limit.")
@@ -109,10 +148,11 @@ def upload_media(
     purpose: MediaPurpose = Form(...),
     caption: str | None = Form(default=None, max_length=2000),
     alt_text: str | None = Form(default=None, max_length=500),
+    company_id: str | None = Form(default=None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    authorize_purpose(current_user, purpose, db)
+    company = authorize_purpose(current_user, purpose, company_id, db)
 
     enabled_purposes = (
         WORKER_PURPOSES
@@ -123,7 +163,12 @@ def upload_media(
         raise HTTPException(status_code=415, detail="This media purpose is not enabled yet.")
 
     content_type = (file.content_type or "").lower().strip()
-    max_bytes = MAX_PDF_BYTES if purpose == MediaPurpose.RESUME else MAX_IMAGE_BYTES
+    if purpose == MediaPurpose.RESUME:
+        max_bytes = MAX_PDF_BYTES
+    elif purpose == MediaPurpose.WORKER_VIDEO:
+        max_bytes = MAX_VIDEO_BYTES
+    else:
+        max_bytes = MAX_IMAGE_BYTES
 
     content = file.file.read(max_bytes + 1)
     if len(content) > max_bytes:
@@ -145,6 +190,7 @@ def upload_media(
         asset = MediaAsset(
             id=media_id,
             owner_user_id=current_user.id,
+            company_id=company.id if company is not None else None,
             bucket=bucket,
             object_path=object_path,
             original_filename=original_name,
@@ -201,6 +247,111 @@ def list_my_media(
         .order_by(MediaAsset.created_at.desc())
         .limit(100)
     ).all()
+
+
+
+
+@router.get(
+    "/{media_id}/preview",
+    response_model=MediaPreviewResponse,
+)
+def preview_my_media(
+    media_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.role == UserRole.WORKER:
+        allowed_purposes = WORKER_PURPOSES
+    elif current_user.role == UserRole.EMPLOYER:
+        allowed_purposes = EMPLOYER_PURPOSES
+    else:
+        raise HTTPException(
+            status_code=403,
+            detail="This account role cannot preview personal media.",
+        )
+
+    asset = db.scalar(
+        select(MediaAsset).where(
+            MediaAsset.id == media_id,
+            MediaAsset.owner_user_id == current_user.id,
+            MediaAsset.deleted_at.is_(None),
+            MediaAsset.purpose.in_(allowed_purposes),
+            *(
+                (MediaAsset.company_id.in_(select(Company.id).where(Company.owner_id == current_user.id)),)
+                if current_user.role == UserRole.EMPLOYER else ()
+            ),
+        )
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Media not found.")
+
+    if asset.purpose in EMPLOYER_PURPOSES:
+        company = db.scalar(
+            select(Company).where(
+                Company.id == asset.company_id,
+                Company.owner_id == asset.owner_user_id,
+            )
+        )
+        if company is None:
+            raise HTTPException(status_code=404, detail="Media not found.")
+
+    signed_url = create_signed_url(asset.object_path, expires_in=300)
+
+    db.add(
+        AuditLog(
+            actor_user_id=current_user.id,
+            target_user_id=current_user.id,
+            action="media.previewed",
+            details={
+                "media_id": asset.id,
+                "purpose": asset.purpose.value,
+            },
+        )
+    )
+    db.commit()
+
+    return MediaPreviewResponse(
+        signed_url=signed_url,
+        expires_in=300,
+    )
+
+
+@router.get(
+    "/public/{media_id}/preview",
+    response_model=MediaPreviewResponse,
+)
+def preview_approved_public_media(
+    media_id: str,
+    db: Session = Depends(get_db),
+):
+    asset = db.scalar(
+        select(MediaAsset).where(
+            MediaAsset.id == media_id,
+            MediaAsset.deleted_at.is_(None),
+            MediaAsset.status == MediaStatus.APPROVED,
+            MediaAsset.visibility == MediaVisibility.PUBLIC,
+            MediaAsset.purpose.in_(PUBLIC_MEDIA_PURPOSES),
+        )
+    )
+    if asset is None:
+        raise HTTPException(status_code=404, detail="Media not found.")
+
+    if asset.purpose in EMPLOYER_PURPOSES:
+        company = db.scalar(
+            select(Company).where(
+                Company.id == asset.company_id,
+                Company.owner_id == asset.owner_user_id,
+                Company.status == "approved",
+            )
+        )
+        if company is None:
+            raise HTTPException(status_code=404, detail="Media not found.")
+
+    signed_url = create_signed_url(asset.object_path, expires_in=300)
+    return MediaPreviewResponse(
+        signed_url=signed_url,
+        expires_in=300,
+    )
 
 
 @router.delete("/{media_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -49,6 +49,8 @@ class Job(Base):
     title: Mapped[str] = mapped_column(String(200), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     location: Mapped[str] = mapped_column(String(300), nullable=False)
+    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     employment_type: Mapped[str] = mapped_column(String(50), nullable=False)
     requirements: Mapped[str | None] = mapped_column(Text, nullable=True)
     salary_min: Mapped[float | None] = mapped_column(Float, nullable=True)

@@ -1,7 +1,7 @@
 from datetime import datetime
 from enum import Enum
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.app.models.job import JobStatus
 
@@ -13,6 +13,8 @@ class JobCreateRequest(BaseModel):
     title: str = Field(min_length=3, max_length=200)
     description: str = Field(min_length=20, max_length=20000)
     location: str = Field(min_length=2, max_length=300)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
     employment_type: str = Field(min_length=2, max_length=50)
     requirements: str | None = Field(default=None, max_length=10000)
     salary_min: float | None = Field(default=None, ge=0)
@@ -27,6 +29,8 @@ class JobCreateRequest(BaseModel):
             and self.salary_max < self.salary_min
         ):
             raise ValueError("salary_max must be greater than or equal to salary_min")
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be provided together")
         return self
 
 
@@ -36,6 +40,8 @@ class JobUpdateRequest(BaseModel):
     title: str | None = Field(default=None, min_length=3, max_length=200)
     description: str | None = Field(default=None, min_length=20, max_length=20000)
     location: str | None = Field(default=None, min_length=2, max_length=300)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
     employment_type: str | None = Field(default=None, min_length=2, max_length=50)
     requirements: str | None = Field(default=None, max_length=10000)
     salary_min: float | None = Field(default=None, ge=0)
@@ -51,6 +57,12 @@ class JobUpdateRequest(BaseModel):
             and self.salary_max < self.salary_min
         ):
             raise ValueError("salary_max must be greater than or equal to salary_min")
+        coordinate_fields = {"latitude", "longitude"}
+        supplied = coordinate_fields.intersection(self.model_fields_set)
+        if supplied and supplied != coordinate_fields:
+            raise ValueError("latitude and longitude must be updated together")
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be provided together")
         return self
 
 
@@ -63,6 +75,8 @@ class JobResponse(BaseModel):
     title: str
     description: str
     location: str
+    latitude: float | None = None
+    longitude: float | None = None
     employment_type: str
     requirements: str | None
     salary_min: float | None
@@ -85,6 +99,8 @@ class PublicJobResponse(BaseModel):
     title: str
     description: str
     location: str
+    latitude: float | None = None
+    longitude: float | None = None
     employment_type: str
     requirements: str | None
     salary_min: float | None
@@ -103,3 +119,10 @@ class JobReviewRequest(BaseModel):
 
     status: JobReviewStatus
     rejection_reason: str | None = Field(default=None, min_length=3, max_length=2000)
+
+    @field_validator("rejection_reason", mode="before")
+    @classmethod
+    def normalize_rejection_reason(cls, value):
+        if isinstance(value, str):
+            return value.strip()
+        return value

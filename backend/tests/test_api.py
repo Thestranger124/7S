@@ -57,6 +57,58 @@ def test_authentication(client):
     assert wrong.status_code == 401
 
 
+def test_authentication_rejects_missing_and_invalid_tokens(client):
+    missing = client.get("/api/v1/auth/me")
+    assert missing.status_code == 401
+
+    invalid = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": "Bearer invalid.token.value"},
+    )
+    assert invalid.status_code == 401
+
+
+def test_authentication_rejects_inactive_user_token(client):
+    from backend.app.core.database import get_db
+    from backend.app.models import User
+
+    email = f"inactive-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Inactive Test Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+    token = login.json()["access_token"]
+
+    session_generator = client.app.dependency_overrides[get_db]()
+    session = next(session_generator)
+    try:
+        user = session.query(User).filter_by(email=email).one()
+        user.is_active = False
+        session.commit()
+    finally:
+        session.close()
+        session_generator.close()
+
+    response = client.get(
+        "/api/v1/auth/me",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 401
+
+
 def test_owner_user_management_and_audit(client):
     headers = owner_headers(client)
 
@@ -680,9 +732,17 @@ def register_employer_headers(client):
     )
     assert login.status_code == 200
 
-    return {
+    headers = {
         "Authorization": f"Bearer {login.json()['access_token']}"
     }
+    profile = client.patch(
+        "/api/v1/auth/me",
+        headers=headers,
+        json={"phone_number": "+959123456789"},
+    )
+    assert profile.status_code == 200
+
+    return headers
 
 
 def company_payload(name="Test Company"):
@@ -725,6 +785,96 @@ def test_employer_can_create_and_list_own_company(client):
     )
     assert another_mine.status_code == 200
     assert another_mine.json() == []
+
+
+def test_company_creation_rejects_placeholder_values(client):
+    employer = register_employer_headers(client)
+
+    for field in (
+        "name",
+        "business_type",
+        "address",
+        "phone",
+        "contact_email",
+        "description",
+        "logo_url",
+    ):
+        payload = company_payload()
+        payload[field] = "string"
+        response = client.post(
+            "/api/v1/companies",
+            headers=employer,
+            json=payload,
+        )
+        assert response.status_code == 422, field
+
+    for value in ("null", "undefined", "placeholder", "unknown"):
+        payload = company_payload(value)
+        response = client.post(
+            "/api/v1/companies",
+            headers=employer,
+            json=payload,
+        )
+        assert response.status_code == 422, value
+
+
+def test_exact_test_placeholder_is_rejected_case_insensitively(client):
+    employer = register_employer_headers(client)
+
+    for field in (
+        "name",
+        "business_type",
+        "address",
+        "phone",
+        "contact_email",
+        "description",
+        "logo_url",
+    ):
+        payload = company_payload()
+        payload[field] = "  TeSt  "
+        response = client.post(
+            "/api/v1/companies",
+            headers=employer,
+            json=payload,
+        )
+        assert response.status_code == 422, field
+        assert "placeholder" in str(response.json()).lower(), field
+
+
+def test_company_creation_rejects_whitespace_required_fields(client):
+    employer = register_employer_headers(client)
+
+    for field in (
+        "name",
+        "business_type",
+        "address",
+        "phone",
+        "contact_email",
+    ):
+        payload = company_payload()
+        payload[field] = "   \t  "
+        response = client.post(
+            "/api/v1/companies",
+            headers=employer,
+            json=payload,
+        )
+        assert response.status_code == 422, field
+
+
+def test_valid_company_creation_trims_values_and_allows_test_in_name(client):
+    employer = register_employer_headers(client)
+    payload = company_payload("  Test Systems Ltd  ")
+    payload["business_type"] = "  Technology  "
+
+    response = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=payload,
+    )
+
+    assert response.status_code == 201
+    assert response.json()["name"] == "Test Systems Ltd"
+    assert response.json()["business_type"] == "Technology"
 
 
 def test_worker_cannot_create_company(client):
@@ -816,16 +966,33 @@ def test_owner_rejection_requires_reason_and_blocks_second_review(client):
     )
     assert missing_reason.status_code == 422
 
+    whitespace_reason = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={"status": "rejected", "rejection_reason": "   \t  "},
+    )
+    assert whitespace_reason.status_code == 422
+
     rejected = client.patch(
         f"/api/v1/owner/companies/{company_id}/review",
         headers=owner,
         json={
             "status": "rejected",
-            "rejection_reason": "Business information could not be verified.",
+            "rejection_reason": "  Business   information could not be verified.  ",
         },
     )
     assert rejected.status_code == 200
     assert rejected.json()["status"] == "rejected"
+    normalized_reason = "Business information could not be verified."
+    assert rejected.json()["rejection_reason"] == normalized_reason
+
+    logs = client.get("/api/v1/owner/audit-logs", headers=owner)
+    review_log = next(
+        item for item in logs.json()
+        if item["action"] == "company.reviewed"
+        and item["details"]["company_id"] == company_id
+    )
+    assert review_log["details"]["rejection_reason"] == normalized_reason
 
     second_review = client.patch(
         f"/api/v1/owner/companies/{company_id}/review",
@@ -932,6 +1099,53 @@ def register_staff_headers(client, permissions=None):
     return {"Authorization": f"Bearer {login.json()['access_token']}"}
 
 
+def test_employer_cannot_post_job_with_incomplete_profile(client):
+    email = f"incomplete-employer-{uuid4().hex[:8]}@example.com"
+    password = "EmployerTestPassword123!"
+
+    register = client.post(
+        "/api/v1/auth/register/employer",
+        json={
+            "email": email,
+            "full_name": "Incomplete Employer",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+    employer = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    company = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Incomplete Profile Company"),
+    )
+    assert company.status_code == 201
+
+    company_id = company.json()["id"]
+    approved = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner_headers(client),
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+
+    response = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id),
+    )
+    assert response.status_code == 403
+    assert "missing_fields" in response.json()["detail"]
+
+
 def test_employer_cannot_post_job_for_unapproved_company(client):
     employer = register_employer_headers(client)
 
@@ -1006,6 +1220,13 @@ def test_job_rejection_requires_reason(client):
         json={"status": "rejected"},
     )
     assert missing_reason.status_code == 422
+
+    whitespace_reason = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={"status": "rejected", "rejection_reason": "   "},
+    )
+    assert whitespace_reason.status_code == 422
 
     rejected = client.patch(
         f"/api/v1/jobs/{job_id}/review",
@@ -1097,6 +1318,545 @@ def test_public_jobs_only_show_approved_active_jobs(client):
     public_ids = {item["id"] for item in public.json()}
     assert first.json()["id"] in public_ids
     assert second.json()["id"] not in public_ids
+
+
+def test_public_jobs_can_be_searched_by_nearest_gps_location(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    origin = (16.8661, 96.1951)
+    locations = [
+        ("Far GPS Job", 16.9500, 96.1951),
+        ("Near GPS Job", 16.8750, 96.1951),
+        ("Outside Radius GPS Job", 17.2000, 96.1951),
+    ]
+
+    created_jobs = {}
+    for title, latitude, longitude in locations:
+        payload = job_payload(company_id, title)
+        payload["latitude"] = latitude
+        payload["longitude"] = longitude
+
+        created = client.post(
+            "/api/v1/jobs",
+            headers=employer,
+            json=payload,
+        )
+        assert created.status_code == 201
+        assert created.json()["latitude"] == latitude
+        assert created.json()["longitude"] == longitude
+        created_jobs[title] = created.json()["id"]
+
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    nearby = client.get(
+        "/api/v1/jobs",
+        params={
+            "latitude": origin[0],
+            "longitude": origin[1],
+            "radius_km": 25,
+        },
+    )
+    assert nearby.status_code == 200
+    nearby_titles = [item["title"] for item in nearby.json()]
+
+    assert nearby_titles.index("Near GPS Job") < nearby_titles.index("Far GPS Job")
+    assert "Outside Radius GPS Job" not in nearby_titles
+
+    short_radius = client.get(
+        "/api/v1/jobs",
+        params={
+            "latitude": origin[0],
+            "longitude": origin[1],
+            "radius_km": 2,
+        },
+    )
+    assert short_radius.status_code == 200
+    assert [item["title"] for item in short_radius.json()] == ["Near GPS Job"]
+
+
+def test_public_job_gps_search_requires_coordinate_pair(client):
+    response = client.get(
+        "/api/v1/jobs",
+        params={"latitude": 16.8661},
+    )
+    assert response.status_code == 422
+
+    response = client.get(
+        "/api/v1/jobs",
+        params={"longitude": 96.1951},
+    )
+    assert response.status_code == 422
+
+
+def test_job_gps_update_requires_pair_and_owner_reapproval(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    payload = job_payload(company_id, "GPS Update Review Job")
+    payload["latitude"] = 16.8661
+    payload["longitude"] = 96.1951
+
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=payload,
+    )
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+
+    approved = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+
+    invalid_update = client.patch(
+        f"/api/v1/jobs/{job_id}",
+        headers=employer,
+        json={"latitude": 16.9000},
+    )
+    assert invalid_update.status_code == 422
+
+    updated = client.patch(
+        f"/api/v1/jobs/{job_id}",
+        headers=employer,
+        json={
+            "latitude": 16.9000,
+            "longitude": 96.2000,
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["latitude"] == 16.9000
+    assert updated.json()["longitude"] == 96.2000
+    assert updated.json()["status"] == "pending"
+    assert updated.json()["reviewed_by"] is None
+
+
+def test_public_job_responses_hide_internal_fields_and_detail_is_public(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    created = client.post(
+        "/api/v1/jobs", headers=employer,
+        json=job_payload(company_id, "Public Detail Job"),
+    )
+    owner = owner_headers(client)
+    reviewed = client.patch(
+        f"/api/v1/jobs/{created.json()['id']}/review",
+        headers=owner, json={"status": "approved"},
+    )
+    assert reviewed.status_code == 200
+
+    listing = client.get("/api/v1/jobs")
+    detail = client.get(f"/api/v1/jobs/{created.json()['id']}")
+    assert listing.status_code == detail.status_code == 200
+    expected = {
+        "id", "company_id", "title", "description", "location",
+        "latitude", "longitude",
+        "employment_type", "requirements", "salary_min", "salary_max",
+        "salary_currency", "created_at",
+    }
+    assert set(detail.json()) == expected
+    assert set(listing.json()[0]) == expected
+    assert "employer_user_id" not in detail.json()
+
+
+def test_public_job_detail_hides_pending_rejected_inactive(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    pending = client.post(
+        "/api/v1/jobs", headers=employer,
+        json=job_payload(company_id, "Pending Detail Job"),
+    )
+    assert client.get(f"/api/v1/jobs/{pending.json()['id']}").status_code == 404
+
+    owner = owner_headers(client)
+    rejected = client.patch(
+        f"/api/v1/jobs/{pending.json()['id']}/review", headers=owner,
+        json={"status": "rejected", "rejection_reason": "Incomplete details."},
+    )
+    assert rejected.status_code == 200
+    assert client.get(f"/api/v1/jobs/{pending.json()['id']}").status_code == 404
+
+    active = create_approved_job(client, employer, "Inactive Detail Job")
+    deactivated = client.patch(
+        f"/api/v1/jobs/{active}", headers=employer, json={"is_active": False},
+    )
+    assert deactivated.status_code == 200
+    assert client.get(f"/api/v1/jobs/{active}").status_code == 404
+    assert client.get(f"/api/v1/jobs/{uuid4()}").status_code == 404
+
+
+def test_public_jobs_and_companies_filter_unapproved_companies(client):
+    employer = register_employer_headers(client)
+    pending_company = client.post(
+        "/api/v1/companies", headers=employer,
+        json=company_payload("Pending Public Company"),
+    )
+    assert pending_company.status_code == 201
+    approved_job = create_approved_job(client, employer, "Approved Before Company Status Change")
+    approved_company_id = client.get("/api/v1/jobs").json()[0]["company_id"]
+
+    # Model a company becoming non-approved after the job was approved.
+    from backend.app.core.database import get_db
+    from backend.app.models import Company, CompanyStatus
+    session_generator = client.app.dependency_overrides[get_db]()
+    session = next(session_generator)
+    company = session.get(Company, approved_company_id)
+    company.status = CompanyStatus.PENDING
+    session.commit()
+    session.close()
+    session_generator.close()
+
+    assert client.get("/api/v1/jobs").json() == []
+    assert client.get(f"/api/v1/jobs/{approved_job}").status_code == 404
+    assert client.get("/api/v1/companies").json() == []
+
+
+def test_public_companies_only_expose_public_fields_and_need_no_auth(client):
+    employer = register_employer_headers(client)
+    created = client.post(
+        "/api/v1/companies", headers=employer,
+        json=company_payload("Public Company"),
+    )
+    assert created.status_code == 201
+    assert client.get("/api/v1/companies").json() == []
+
+    owner = owner_headers(client)
+    approved = client.patch(
+        f"/api/v1/owner/companies/{created.json()['id']}/review",
+        headers=owner, json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    response = client.get("/api/v1/companies")
+    assert response.status_code == 200
+    company = response.json()[0]
+    assert set(company) == {
+        "id", "name", "business_type", "address", "description",
+        "logo_url", "created_at",
+    }
+
+
+def test_owner_cannot_approve_company_with_placeholder_information(client):
+    employer = register_employer_headers(client)
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Needs Correction Company"),
+    )
+    assert created.status_code == 201
+    company_id = created.json()["id"]
+
+    from backend.app.core.database import get_db
+    from backend.app.models import Company
+
+    session_generator = client.app.dependency_overrides[get_db]()
+    session = next(session_generator)
+    company = session.get(Company, company_id)
+    company.description = " string "
+    session.commit()
+    session.close()
+    session_generator.close()
+
+    approved = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner_headers(client),
+        json={"status": "approved"},
+    )
+
+    assert approved.status_code == 422
+    assert approved.json()["detail"]["fields"] == [
+        {
+            "field": "description",
+            "message": "Value error, description must not be a placeholder value.",
+        }
+    ]
+    assert client.get("/api/v1/companies").json() == []
+
+
+def test_employer_can_update_own_company(client):
+    employer = register_employer_headers(client)
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Original Company Name"),
+    )
+    assert created.status_code == 201
+
+    updated = client.patch(
+        f"/api/v1/companies/{created.json()['id']}",
+        headers=employer,
+        json={"name": "Updated Company Name"},
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Updated Company Name"
+    assert updated.json()["status"] == "pending"
+
+
+def test_employer_cannot_update_another_company(client):
+    owner_employer = register_employer_headers(client)
+    created = client.post(
+        "/api/v1/companies",
+        headers=owner_employer,
+        json=company_payload("Private Company Name"),
+    )
+    assert created.status_code == 201
+
+    other_employer = register_employer_headers(client)
+    response = client.patch(
+        f"/api/v1/companies/{created.json()['id']}",
+        headers=other_employer,
+        json={"name": "Unauthorized Change"},
+    )
+
+    assert response.status_code == 404
+    owner_listing = client.get(
+        "/api/v1/companies/me",
+        headers=owner_employer,
+    )
+    assert owner_listing.json()[0]["name"] == "Private Company Name"
+
+
+def test_worker_cannot_apply_when_job_company_returns_to_pending(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=job_payload(company_id, "Company Pending Security Job"),
+    )
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+
+    owner = owner_headers(client)
+    approved = client.patch(
+        f"/api/v1/jobs/{job_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+
+    updated = client.patch(
+        f"/api/v1/companies/{company_id}",
+        headers=employer,
+        json={"description": "Updated company description."},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "pending"
+
+    public_job = client.get(f"/api/v1/jobs/{job_id}")
+    assert public_job.status_code == 404
+
+    worker = register_worker_headers(client)
+    application = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={"job_id": job_id, "cover_letter": "I am interested."},
+    )
+    assert application.status_code == 404
+
+
+def test_editing_approved_company_returns_it_to_pending(client):
+    employer = register_employer_headers(client)
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Approved Company Before Edit"),
+    )
+    company_id = created.json()["id"]
+    owner = owner_headers(client)
+    approved = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["reviewed_by"] is not None
+    assert len(client.get("/api/v1/companies").json()) == 1
+
+    updated = client.patch(
+        f"/api/v1/companies/{company_id}",
+        headers=employer,
+        json={"description": "Updated company description."},
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "pending"
+    assert updated.json()["reviewed_by"] is None
+    assert updated.json()["reviewed_at"] is None
+    assert updated.json()["rejection_reason"] is None
+    assert client.get("/api/v1/companies").json() == []
+
+
+def test_owner_can_return_approved_company_for_correction(client):
+    employer = register_employer_headers(client)
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Company Returned for Correction"),
+    )
+    company_id = created.json()["id"]
+    owner = owner_headers(client)
+    approved = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200
+
+    returned = client.patch(
+        f"/api/v1/owner/companies/{company_id}/request-correction",
+        headers=owner,
+        json={"reason": "Please provide verified company details."},
+    )
+
+    assert returned.status_code == 200
+    assert returned.json()["status"] == "pending"
+    assert returned.json()["reviewed_by"] is None
+    assert returned.json()["reviewed_at"] is None
+    assert returned.json()["rejection_reason"] is None
+    assert client.get("/api/v1/companies").json() == []
+
+    audit_logs = client.get("/api/v1/owner/audit-logs", headers=owner)
+    assert audit_logs.status_code == 200
+    assert any(
+        log["action"] == "company.returned_for_correction"
+        and log["details"]["company_id"] == company_id
+        for log in audit_logs.json()
+    )
+
+
+def test_correction_reason_rejects_punctuation_short_and_placeholder_values(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(
+        client,
+        employer,
+        "Correction Reason Validation Company",
+    )
+    owner = owner_headers(client)
+
+    for reason in ("!!!!!!!!!!!!", "Need fix", "string", "undefined"):
+        response = client.patch(
+            f"/api/v1/owner/companies/{company_id}/request-correction",
+            headers=owner,
+            json={"reason": reason},
+        )
+        assert response.status_code == 422, reason
+
+    still_approved = client.get(
+        "/api/v1/owner/companies?status=approved",
+        headers=owner,
+    )
+    assert any(item["id"] == company_id for item in still_approved.json())
+
+
+def test_correction_reason_accepts_normalized_english_and_burmese(client):
+    employer = register_employer_headers(client)
+    owner = owner_headers(client)
+    reasons = (
+        (
+            "  Please   provide verified company registration details.  ",
+            "Please provide verified company registration details.",
+        ),
+        (
+            "  ကုမ္ပဏီ၏   မှတ်ပုံတင်အချက်အလက်များကို ပြန်လည်ပေးပို့ပါ။  ",
+            "ကုမ္ပဏီ၏ မှတ်ပုံတင်အချက်အလက်များကို ပြန်လည်ပေးပို့ပါ။",
+        ),
+    )
+
+    for index, (reason, normalized_reason) in enumerate(reasons):
+        company_id = create_approved_company(
+            client,
+            employer,
+            f"Correction Reason Company {index}",
+        )
+        response = client.patch(
+            f"/api/v1/owner/companies/{company_id}/request-correction",
+            headers=owner,
+            json={"reason": reason},
+        )
+        assert response.status_code == 200
+
+        logs = client.get("/api/v1/owner/audit-logs", headers=owner)
+        audit = next(
+            item for item in logs.json()
+            if item["action"] == "company.returned_for_correction"
+            and item["details"]["company_id"] == company_id
+        )
+        assert audit["details"]["reason"] == normalized_reason
+
+
+def test_employer_cannot_access_owner_request_correction_endpoint(client):
+    employer = register_employer_headers(client)
+
+    response = client.patch(
+        f"/api/v1/owner/companies/{uuid4()}/request-correction",
+        headers=employer,
+        json={"reason": "Please provide verified company details."},
+    )
+
+    assert response.status_code == 403
+
+
+def test_owner_approval_rejects_exact_test_in_required_company_field(client):
+    employer = register_employer_headers(client)
+    created = client.post(
+        "/api/v1/companies",
+        headers=employer,
+        json=company_payload("Required Field Review Company"),
+    )
+    assert created.status_code == 201
+    company_id = created.json()["id"]
+
+    from backend.app.core.database import get_db
+    from backend.app.models import Company
+
+    session_generator = client.app.dependency_overrides[get_db]()
+    session = next(session_generator)
+    company = session.get(Company, company_id)
+    company.name = "  TEST  "
+    session.commit()
+    session.close()
+    session_generator.close()
+
+    approval = client.patch(
+        f"/api/v1/owner/companies/{company_id}/review",
+        headers=owner_headers(client),
+        json={"status": "approved"},
+    )
+
+    assert approval.status_code == 422
+    assert any(
+        item["field"] == "name"
+        for item in approval.json()["detail"]["fields"]
+    )
+    assert client.get("/api/v1/companies").json() == []
+
+
+def test_employer_and_owner_job_routes_remain_protected_and_complete(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    created = client.post(
+        "/api/v1/jobs", headers=employer,
+        json=job_payload(company_id, "Private Employer Job"),
+    )
+    mine = client.get("/api/v1/jobs/mine", headers=employer)
+    assert mine.status_code == 200
+    assert mine.json()[0]["employer_user_id"]
+    assert client.get("/api/v1/jobs/mine").status_code == 401
+    queue = client.get("/api/v1/jobs/review-queue", headers=owner_headers(client))
+    assert queue.status_code == 200
+    assert any(item["id"] == created.json()["id"] for item in queue.json())
 
 
 def test_staff_requires_jobs_approve_permission(client):
@@ -1211,7 +1971,23 @@ def register_worker_headers(client):
     )
     assert login.status_code == 200
 
-    return {"Authorization": f"Bearer {login.json()['access_token']}"}
+    headers = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+    profile = client.patch(
+        "/api/v1/auth/me",
+        headers=headers,
+        json={
+            "phone_number": "+959123456789",
+            "address": "Yangon, Myanmar",
+            "skills": "Python, FastAPI",
+            "experience": "3 years",
+            "education": "Bachelor degree",
+        },
+    )
+    assert profile.status_code == 200
+
+    return headers
 
 
 def create_approved_job(client, employer_headers, title="Application Test Job"):
@@ -1235,6 +2011,74 @@ def create_approved_job(client, employer_headers, title="Application Test Job"):
     )
     assert approved.status_code == 200
     return job_id
+
+
+def test_worker_cannot_apply_with_incomplete_profile(client):
+    employer = register_employer_headers(client)
+    job_id = create_approved_job(client, employer)
+
+    email = f"incomplete-worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Incomplete Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+    worker = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    response = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={"job_id": job_id, "cover_letter": "I want this job."},
+    )
+    assert response.status_code == 403
+    assert "missing_fields" in response.json()["detail"]
+
+
+def test_worker_cannot_apply_with_incomplete_profile(client):
+    employer = register_employer_headers(client)
+    job_id = create_approved_job(client, employer)
+
+    email = f"incomplete-worker-{uuid4().hex[:8]}@example.com"
+    password = "WorkerTestPassword123!"
+    register = client.post(
+        "/api/v1/auth/register",
+        json={
+            "email": email,
+            "full_name": "Incomplete Worker",
+            "password": password,
+        },
+    )
+    assert register.status_code == 201
+
+    login = client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login.status_code == 200
+    worker = {
+        "Authorization": f"Bearer {login.json()['access_token']}"
+    }
+
+    response = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={"job_id": job_id, "cover_letter": "I want this job."},
+    )
+    assert response.status_code == 403
+    assert "missing_fields" in response.json()["detail"]
 
 
 def test_worker_can_apply_and_view_own_application(client):
@@ -1261,6 +2105,7 @@ def test_worker_can_apply_and_view_own_application(client):
     assert mine.status_code == 200
     assert len(mine.json()) == 1
     assert mine.json()[0]["id"] == applied.json()["id"]
+    assert mine.json()[0]["job_title"] == "Application Test Job"
 
 
 def test_worker_cannot_apply_twice_to_same_job(client):
@@ -1339,6 +2184,11 @@ def test_employer_can_only_view_and_review_own_job_applications(client):
     assert [item["id"] for item in own_list.json()] == [
         application_one.json()["id"]
     ]
+    own_application = own_list.json()[0]
+    assert own_application["worker_full_name"] == "Application Test Worker"
+    assert own_application["job_title"] == "Employer One Job"
+    assert "email" not in own_application
+    assert "password_hash" not in own_application
 
     foreign_review = client.patch(
         f"/api/v1/applications/{application_one.json()['id']}/review",
@@ -1358,7 +2208,8 @@ def test_employer_can_only_view_and_review_own_job_applications(client):
     assert reviewed.status_code == 200
     assert reviewed.json()["status"] == "shortlisted"
     assert reviewed.json()["employer_note"] == "Please attend an interview."
-    assert reviewed.json()["reviewed_by"] is not None
+    assert "worker_user_id" not in reviewed.json()
+    assert "reviewed_by" not in reviewed.json()
 
     hired = client.patch(
         f"/api/v1/applications/{application_one.json()['id']}/review",
@@ -1403,6 +2254,185 @@ def test_non_worker_cannot_apply_and_non_employer_cannot_review(client):
     )
     assert employer_apply.status_code == 403
 
+
+
+def test_application_resume_access_is_scoped_and_moderated(client, monkeypatch):
+    from backend.app.api import media, applications
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        applications,
+        "create_signed_url",
+        lambda object_path, expires_in=300:
+            f"https://storage.example/{object_path}?ttl={expires_in}",
+    )
+
+    employer_one = register_employer_headers(client)
+    employer_two = register_employer_headers(client)
+    job_one = create_approved_job(client, employer_one, "Resume Access Job")
+    worker = register_worker_headers(client)
+
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker,
+        data={"purpose": "resume"},
+        files={
+            "file": (
+                "resume.pdf",
+                b"%PDF-1.4\nTest resume content",
+                "application/pdf",
+            )
+        },
+    )
+    assert upload.status_code == 201, upload.text
+    resume_id = upload.json()["id"]
+    assert upload.json()["status"] == "pending"
+    assert upload.json()["visibility"] == "private"
+
+    applied = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={"job_id": job_one, "resume_media_id": resume_id},
+    )
+    assert applied.status_code == 201, applied.text
+    application_id = applied.json()["id"]
+    assert applied.json()["resume_media_id"] == resume_id
+    assert "signed_url" not in applied.json()
+
+    # Worker may access their own pending resume.
+    worker_access = client.get(
+        f"/api/v1/applications/{application_id}/resume",
+        headers=worker,
+    )
+    assert worker_access.status_code == 200, worker_access.text
+    assert worker_access.json()["expires_in"] == 300
+
+    # Employer cannot access a pending resume.
+    pending_access = client.get(
+        f"/api/v1/applications/{application_id}/resume",
+        headers=employer_one,
+    )
+    assert pending_access.status_code == 404
+
+    # An unrelated employer cannot access this application.
+    foreign_access = client.get(
+        f"/api/v1/applications/{application_id}/resume",
+        headers=employer_two,
+    )
+    assert foreign_access.status_code == 404
+
+    # Only after Owner approval can the owning employer access it.
+    owner = owner_headers(client)
+    approved = client.patch(
+        f"/api/v1/owner/media/{resume_id}/review",
+        headers=owner,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
+
+    employer_access = client.get(
+        f"/api/v1/applications/{application_id}/resume",
+        headers=employer_one,
+    )
+    assert employer_access.status_code == 200, employer_access.text
+    assert employer_access.json()["expires_in"] == 300
+    assert employer_access.json()["signed_url"].startswith(
+        "https://storage.example/"
+    )
+
+    logs = client.get("/api/v1/owner/audit-logs", headers=owner)
+    assert logs.status_code == 200
+    assert any(
+        item["action"] == "application.resume_accessed"
+        and item["details"]["application_id"] == application_id
+        for item in logs.json()
+    )
+
+
+def test_worker_cannot_attach_another_workers_resume(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+
+    employer = register_employer_headers(client)
+    job_id = create_approved_job(client, employer, "Foreign Resume Job")
+
+    resume_owner = register_worker_headers(client)
+    other_worker = register_worker_headers(client)
+
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=resume_owner,
+        data={"purpose": "resume"},
+        files={
+            "file": (
+                "private.pdf",
+                b"%PDF-1.4\nPrivate resume",
+                "application/pdf",
+            )
+        },
+    )
+    assert upload.status_code == 201, upload.text
+
+    attempt = client.post(
+        "/api/v1/applications",
+        headers=other_worker,
+        json={
+            "job_id": job_id,
+            "resume_media_id": upload.json()["id"],
+        },
+    )
+    assert attempt.status_code == 404
+
+
+def test_deleted_application_resume_cannot_be_accessed(client, monkeypatch):
+    from backend.app.api import media, applications
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+    monkeypatch.setattr(media, "delete_object", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        applications,
+        "create_signed_url",
+        lambda *args, **kwargs: "https://storage.example/should-not-be-used",
+    )
+
+    employer = register_employer_headers(client)
+    job_id = create_approved_job(client, employer, "Deleted Resume Job")
+    worker = register_worker_headers(client)
+
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker,
+        data={"purpose": "resume"},
+        files={
+            "file": (
+                "deleted.pdf",
+                b"%PDF-1.4\nDeleted resume",
+                "application/pdf",
+            )
+        },
+    )
+    assert upload.status_code == 201, upload.text
+    resume_id = upload.json()["id"]
+
+    applied = client.post(
+        "/api/v1/applications",
+        headers=worker,
+        json={"job_id": job_id, "resume_media_id": resume_id},
+    )
+    assert applied.status_code == 201, applied.text
+
+    deleted = client.delete(
+        f"/api/v1/media/{resume_id}",
+        headers=worker,
+    )
+    assert deleted.status_code == 204
+
+    access = client.get(
+        f"/api/v1/applications/{applied.json()['id']}/resume",
+        headers=worker,
+    )
+    assert access.status_code == 404
 
 def worker_headers(client):
     email = f"media-worker-{uuid4().hex[:8]}@example.com"
@@ -1484,6 +2514,57 @@ def test_worker_media_upload_list_and_delete(client, monkeypatch):
     assert listing_after_delete.json() == []
 
 
+
+def test_owner_can_delete_worker_media_with_audit_log(client, monkeypatch):
+    from backend.app.api import media
+
+    deleted = []
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+    monkeypatch.setattr(media, "delete_object", lambda path: deleted.append(path))
+
+    worker = worker_headers(client)
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker,
+        data={"purpose": "worker_portfolio"},
+        files={"file": ("owner-delete.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+    )
+    assert upload.status_code == 201, upload.text
+    asset = upload.json()
+
+    another_worker = worker_headers(client)
+    forbidden = client.delete(
+        f"/api/v1/media/{asset['id']}",
+        headers=another_worker,
+    )
+    assert forbidden.status_code == 404
+    assert deleted == []
+
+    owner = owner_headers(client)
+    deletion = client.delete(
+        f"/api/v1/media/{asset['id']}",
+        headers=owner,
+    )
+    assert deletion.status_code == 204
+    assert len(deleted) == 1
+
+    listing = client.get("/api/v1/media/mine", headers=worker)
+    assert listing.status_code == 200
+    assert all(item["id"] != asset["id"] for item in listing.json())
+
+    logs = client.get("/api/v1/owner/audit-logs", headers=owner)
+    assert logs.status_code == 200
+
+    matching = [
+        item for item in logs.json()
+        if item["action"] == "media.deleted"
+        and item["details"].get("media_id") == asset["id"]
+    ]
+    assert len(matching) == 1
+    assert matching[0]["actor_user_id"] is not None
+    assert matching[0]["target_user_id"] is not None
+    assert matching[0]["actor_user_id"] != matching[0]["target_user_id"]
+
 def test_worker_cannot_upload_owner_ad_media(client, monkeypatch):
     from backend.app.api import media
 
@@ -1532,3 +2613,314 @@ def test_media_upload_rejects_invalid_file_signature(client, monkeypatch):
     )
 
     assert response.status_code == 400
+
+
+def test_worker_video_upload_is_private_and_pending(client, monkeypatch):
+    from backend.app.api import media
+
+    uploaded = []
+    monkeypatch.setattr(
+        media,
+        "upload_object",
+        lambda path, content, content_type: uploaded.append(
+            (path, content, content_type)
+        ),
+    )
+
+    mp4 = b"\x00\x00\x00\x18ftypisom"
+    response = client.post(
+        "/api/v1/media/upload",
+        headers=worker_headers(client),
+        data={"purpose": "worker_video"},
+        files={"file": ("intro.mp4", mp4, "video/mp4")},
+    )
+
+    assert response.status_code == 201, response.text
+    asset = response.json()
+    assert asset["purpose"] == "worker_video"
+    assert asset["mime_type"] == "video/mp4"
+    assert asset["visibility"] == "private"
+    assert asset["status"] == "pending"
+    assert len(uploaded) == 1
+
+
+def test_worker_video_rejects_invalid_mp4_signature(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(
+        media,
+        "upload_object",
+        lambda *args, **kwargs: None,
+    )
+
+    response = client.post(
+        "/api/v1/media/upload",
+        headers=worker_headers(client),
+        data={"purpose": "worker_video"},
+        files={"file": ("fake.mp4", b"not-an-mp4-file", "video/mp4")},
+    )
+
+    assert response.status_code == 400
+
+
+def test_worker_video_rejects_oversized_file(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(media, "MAX_VIDEO_BYTES", 12)
+    monkeypatch.setattr(
+        media,
+        "upload_object",
+        lambda *args, **kwargs: None,
+    )
+
+    response = client.post(
+        "/api/v1/media/upload",
+        headers=worker_headers(client),
+        data={"purpose": "worker_video"},
+        files={
+            "file": (
+                "large.mp4",
+                b"\\x00\\x00\\x00\\x18ftypisomX",
+                "video/mp4",
+            )
+        },
+    )
+
+    assert response.status_code == 413
+
+
+def test_owner_media_moderation(client, monkeypatch):
+    from backend.app.api import media, owner
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+
+    worker = worker_headers(client)
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker,
+        data={"purpose": "worker_portfolio", "caption": "Review sample"},
+        files={"file": ("sample.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+    )
+    assert upload.status_code == 201, upload.text
+    media_id = upload.json()["id"]
+
+    owner_auth = owner_headers(client)
+
+    monkeypatch.setattr(
+        owner,
+        "create_signed_url",
+        lambda object_path, expires_in=300: "https://storage.example/signed-preview",
+    )
+
+    pending = client.get("/api/v1/owner/media", headers=owner_auth)
+    assert pending.status_code == 200, pending.text
+    assert any(item["id"] == media_id for item in pending.json())
+
+    preview = client.get(
+        f"/api/v1/owner/media/{media_id}/preview",
+        headers=owner_auth,
+    )
+    assert preview.status_code == 200
+    assert preview.json()["signed_url"] == "https://storage.example/signed-preview"
+    assert preview.json()["expires_in"] == 300
+
+    approved = client.patch(
+        f"/api/v1/owner/media/{media_id}/review",
+        headers=owner_auth,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["reviewed_by"] is not None
+    assert approved.json()["reviewed_at"] is not None
+    assert approved.json()["rejection_reason"] is None
+
+    duplicate_review = client.patch(
+        f"/api/v1/owner/media/{media_id}/review",
+        headers=owner_auth,
+        json={"status": "rejected", "rejection_reason": "Duplicate"},
+    )
+    assert duplicate_review.status_code == 409
+
+    approved_list = client.get(
+        "/api/v1/owner/media?status=approved",
+        headers=owner_auth,
+    )
+    assert approved_list.status_code == 200
+    assert any(item["id"] == media_id for item in approved_list.json())
+
+    logs = client.get("/api/v1/owner/audit-logs", headers=owner_auth)
+    assert logs.status_code == 200
+    assert any(
+        log["action"] == "media.previewed"
+        and log["details"]["media_id"] == media_id
+        for log in logs.json()
+    )
+    assert any(
+        log["action"] == "media.approved"
+        and log["details"]["media_id"] == media_id
+        for log in logs.json()
+    )
+
+    denied = client.get("/api/v1/owner/media", headers=worker)
+    assert denied.status_code == 403
+
+
+def test_owner_media_rejection_requires_reason(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker_headers(client),
+        data={"purpose": "worker_portfolio"},
+        files={"file": ("reject.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+    )
+    assert upload.status_code == 201, upload.text
+    media_id = upload.json()["id"]
+    owner_auth = owner_headers(client)
+
+    missing_reason = client.patch(
+        f"/api/v1/owner/media/{media_id}/review",
+        headers=owner_auth,
+        json={"status": "rejected"},
+    )
+    assert missing_reason.status_code == 422
+
+    rejected = client.patch(
+        f"/api/v1/owner/media/{media_id}/review",
+        headers=owner_auth,
+        json={
+            "status": "rejected",
+            "rejection_reason": "Image does not meet the content requirements.",
+        },
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["status"] == "rejected"
+    assert rejected.json()["rejection_reason"] == (
+        "Image does not meet the content requirements."
+    )
+
+def test_worker_media_preview_is_owner_scoped(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        media,
+        "create_signed_url",
+        lambda object_path, expires_in=300:
+            f"https://storage.example/{object_path}?ttl={expires_in}",
+    )
+
+    worker_one = worker_headers(client)
+    worker_two = worker_headers(client)
+
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker_one,
+        data={"purpose": "worker_portfolio"},
+        files={
+            "file": (
+                "portfolio.png",
+                b"\x89PNG\r\n\x1a\n",
+                "image/png",
+            )
+        },
+    )
+    assert upload.status_code == 201, upload.text
+    media_id = upload.json()["id"]
+
+    # The owner can preview their own pending media.
+    own_preview = client.get(
+        f"/api/v1/media/{media_id}/preview",
+        headers=worker_one,
+    )
+    assert own_preview.status_code == 200, own_preview.text
+    assert own_preview.json()["expires_in"] == 300
+    assert own_preview.json()["signed_url"].startswith(
+        "https://storage.example/"
+    )
+
+    # Another worker cannot preview this file.
+    foreign_preview = client.get(
+        f"/api/v1/media/{media_id}/preview",
+        headers=worker_two,
+    )
+    assert foreign_preview.status_code == 404
+
+    # Platform Owner uses the separate moderation preview endpoint.
+    owner = owner_headers(client)
+    owner_denied = client.get(
+        f"/api/v1/media/{media_id}/preview",
+        headers=owner,
+    )
+    assert owner_denied.status_code == 403
+
+    logs = client.get("/api/v1/owner/audit-logs", headers=owner)
+    assert logs.status_code == 200
+    assert any(
+        item["action"] == "media.previewed"
+        and item["details"]["media_id"] == media_id
+        for item in logs.json()
+    )
+
+
+def test_employer_company_media_requires_owned_company_and_is_public_only_after_approval(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+    monkeypatch.setattr(media, "create_signed_url", lambda path, expires_in=300: f"https://storage.example/{path}")
+    employer = register_employer_headers(client)
+    other_employer = register_employer_headers(client)
+    company = client.post("/api/v1/companies", headers=employer, json=company_payload("Media Company"))
+    other_company = client.post("/api/v1/companies", headers=other_employer, json=company_payload("Other Company"))
+    assert company.status_code == other_company.status_code == 201
+
+    file = {"file": ("logo.png", b"\x89PNG\r\n\x1a\n", "image/png")}
+    missing = client.post("/api/v1/media/upload", headers=employer, data={"purpose": "company_logo"}, files=file)
+    assert missing.status_code == 400
+
+    foreign = client.post("/api/v1/media/upload", headers=employer, data={"purpose": "company_logo", "company_id": other_company.json()["id"]}, files=file)
+    assert foreign.status_code == 403
+
+    worker = worker_headers(client)
+    worker_upload = client.post("/api/v1/media/upload", headers=worker, data={"purpose": "company_logo", "company_id": company.json()["id"]}, files=file)
+    assert worker_upload.status_code == 403
+
+    uploaded = client.post("/api/v1/media/upload", headers=employer, data={"purpose": "company_logo", "company_id": company.json()["id"]}, files=file)
+    assert uploaded.status_code == 201, uploaded.text
+    asset = uploaded.json()
+    assert asset["company_id"] == company.json()["id"]
+    assert asset["visibility"] == "private"
+    assert client.get(f"/api/v1/media/public/{asset['id']}/preview").status_code == 404
+
+    owner = owner_headers(client)
+    reviewed_media = client.patch(f"/api/v1/owner/media/{asset['id']}/review", headers=owner, json={"status": "approved"})
+    assert reviewed_media.status_code == 200
+    assert client.get(f"/api/v1/media/public/{asset['id']}/preview").status_code == 404
+    approved_company = client.patch(f"/api/v1/owner/companies/{company.json()['id']}/review", headers=owner, json={"status": "approved"})
+    assert approved_company.status_code == 200
+    public_preview = client.get(f"/api/v1/media/public/{asset['id']}/preview")
+    assert public_preview.status_code == 200
+    assert public_preview.json()["signed_url"].startswith("https://")
+
+
+def test_resume_never_uses_public_preview(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+    worker = worker_headers(client)
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker,
+        data={"purpose": "resume"},
+        files={"file": ("resume.pdf", b"%PDF-1.4\nPrivate resume", "application/pdf")},
+    )
+    assert upload.status_code == 201, upload.text
+    asset_id = upload.json()["id"]
+    owner = owner_headers(client)
+    reviewed = client.patch(f"/api/v1/owner/media/{asset_id}/review", headers=owner, json={"status": "approved"})
+    assert reviewed.status_code == 200
+    assert reviewed.json()["visibility"] == "private"
+    assert client.get(f"/api/v1/media/public/{asset_id}/preview").status_code == 404
