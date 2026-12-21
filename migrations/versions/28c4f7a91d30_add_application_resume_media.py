@@ -15,33 +15,28 @@ depends_on = None
 
 
 def upgrade():
-    op.add_column(
-        "job_applications",
-        sa.Column("resume_media_id", sa.String(length=36), nullable=True),
-    )
-    op.create_foreign_key(
-        "fk_job_applications_resume_media_id_media_assets",
-        "job_applications",
-        "media_assets",
-        ["resume_media_id"],
-        ["id"],
-        ondelete="SET NULL",
-    )
-    op.create_index(
-        "ix_job_applications_resume_media_id",
-        "job_applications",
-        ["resume_media_id"],
-    )
+    with op.batch_alter_table("job_applications") as batch_op:
+        batch_op.add_column(
+            sa.Column("resume_media_id", sa.String(length=36), nullable=True)
+        )
+        batch_op.create_foreign_key(
+            "fk_job_applications_resume_media_id_media_assets",
+            "media_assets",
+            ["resume_media_id"],
+            ["id"],
+            ondelete="SET NULL",
+        )
+        batch_op.create_index(
+            "ix_job_applications_resume_media_id",
+            ["resume_media_id"],
+        )
 
 
 def downgrade():
-    op.drop_index(
-        "ix_job_applications_resume_media_id",
-        table_name="job_applications",
-    )
-    op.drop_constraint(
-        "fk_job_applications_resume_media_id_media_assets",
-        "job_applications",
-        type_="foreignkey",
-    )
-    op.drop_column("job_applications", "resume_media_id")
+    with op.batch_alter_table("job_applications") as batch_op:
+        batch_op.drop_index("ix_job_applications_resume_media_id")
+        batch_op.drop_constraint(
+            "fk_job_applications_resume_media_id_media_assets",
+            type_="foreignkey",
+        )
+        batch_op.drop_column("resume_media_id")

@@ -4,9 +4,10 @@ from uuid import uuid4
 
 from sqlalchemy import Boolean, DateTime, Enum as SQLAlchemyEnum
 from sqlalchemy import String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from backend.app.core.database import Base
+from backend.app.services.phone import normalize_phone
 
 
 class UserRole(str, Enum):
@@ -40,10 +41,14 @@ class User(Base):
         nullable=False,
     )
     phone_number: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    phone_number_normalized: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, index=True
+    )
     address: Mapped[str | None] = mapped_column(String(500), nullable=True)
     skills: Mapped[str | None] = mapped_column(Text, nullable=True)
     experience: Mapped[str | None] = mapped_column(Text, nullable=True)
     education: Mapped[str | None] = mapped_column(Text, nullable=True)
+    profile_photo_id: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
 
     role: Mapped[UserRole] = mapped_column(
         SQLAlchemyEnum(
@@ -59,11 +64,20 @@ class User(Base):
         default=True,
         nullable=False,
     )
+    token_version: Mapped[int] = mapped_column(
+        default=0,
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+    @validates("phone_number")
+    def normalize_phone_number(self, key: str, value: str | None) -> str | None:
+        self.phone_number_normalized = normalize_phone(value) if value else None
+        return value
 
     @property
     def missing_fields(self) -> list[str]:

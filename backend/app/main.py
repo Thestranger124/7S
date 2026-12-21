@@ -4,6 +4,7 @@ from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 
 from backend.app.api.auth import router as auth_router
+from backend.app.api.password_reset import router as password_reset_router
 from backend.app.api.applications import router as applications_router
 from backend.app.api.media import router as media_router
 from backend.app.api.jobs import router as jobs_router
@@ -32,6 +33,7 @@ if settings.cors_origin_list:
     )
 
 app.include_router(auth_router)
+app.include_router(password_reset_router)
 app.include_router(companies_router)
 app.include_router(owner_companies_router)
 app.include_router(owner_router)

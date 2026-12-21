@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import 'services/auth_service.dart';
+import 'pages/password_recovery_screen.dart';
 import 'services/media_service.dart';
 import 'services/job_service.dart';
 import 'services/location_service.dart';
@@ -230,15 +231,18 @@ class _AppGateState extends State<AppGate> {
 }
 
 class LoginScreen extends StatefulWidget {
-  const LoginScreen({super.key, this.authService});
+  const LoginScreen({super.key, this.authService, this.recoveryService});
 
   final AuthGateway? authService;
+  final PasswordRecoveryGateway? recoveryService;
 
   @override
   State<LoginScreen> createState() => _LoginScreenState();
 }
 
 class _LoginScreenState extends State<LoginScreen> {
+  PasswordRecoveryGateway get _recoveryService =>
+      widget.recoveryService ?? AuthService.instance;
   final email = TextEditingController();
   final fullName = TextEditingController();
   final password = TextEditingController();
@@ -269,8 +273,18 @@ class _LoginScreenState extends State<LoginScreen> {
     if (loading) return;
 
     final normalizedEmail = email.text.trim();
+    final normalizedIdentifier = email.text.trim();
     final normalizedName = fullName.text.trim();
-    if (!RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(normalizedEmail)) {
+
+    if (!isRegister && normalizedIdentifier.isEmpty) {
+      showMessage(
+        'Enter your email or phone number. / Email သို့မဟုတ် ဖုန်းနံပါတ် ထည့်ပါ။',
+      );
+      return;
+    }
+
+    if (isRegister &&
+        !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(normalizedEmail)) {
       showMessage('Enter a valid email address. / မှန်ကန်သော Email ထည့်ပါ။');
       return;
     }
@@ -345,7 +359,7 @@ class _LoginScreenState extends State<LoginScreen> {
         }
       } else {
         final user = await _authService.login(
-          email: normalizedEmail,
+          identifier: normalizedIdentifier,
           password: password.text,
         );
 
@@ -488,11 +502,17 @@ class _LoginScreenState extends State<LoginScreen> {
                       TextField(
                         key: const ValueKey('register-email'),
                         controller: email,
-                        keyboardType: TextInputType.emailAddress,
+                        keyboardType: isRegister
+                            ? TextInputType.emailAddress
+                            : TextInputType.text,
                         autocorrect: false,
-                        decoration: const InputDecoration(
-                          labelText: 'Email',
-                          prefixIcon: Icon(Icons.email_outlined),
+                        decoration: InputDecoration(
+                          labelText: isRegister ? 'Email' : 'Email or Phone Number / Email သို့မဟုတ် ဖုန်းနံပါတ်',
+                          prefixIcon: Icon(
+                            isRegister
+                                ? Icons.email_outlined
+                                : Icons.person_outline,
+                          ),
                           border: OutlineInputBorder(),
                         ),
                       ),
@@ -554,6 +574,28 @@ class _LoginScreenState extends State<LoginScreen> {
                                 style: const TextStyle(fontSize: 16),
                               ),
                       ),
+                      if (!isRegister)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            key: const ValueKey('forgot-password'),
+                            onPressed: loading
+                                ? null
+                                : () => Navigator.push(
+                                    context,
+                                    MaterialPageRoute(
+                                      builder: (_) => PasswordRecoveryScreen(
+                                        recoveryService: _recoveryService,
+                                        initialIdentifier: email.text.trim(),
+                                      ),
+                                    ),
+                                  ),
+                            child: const Text(
+                              'Forgot Password? / စကားဝှက်မေ့နေပါသလား။',
+                              style: TextStyle(color: brown),
+                            ),
+                          ),
+                        ),
                       TextButton(
                         onPressed: loading
                             ? null
@@ -2594,6 +2636,7 @@ class _ProfilePageState extends State<ProfilePage> {
   bool _busy = false;
   final Set<String> _previewingMediaIds = {};
   String? _error;
+  String? _profilePhotoId;
 
   bool get _isWorker => widget.user.role.toLowerCase() == 'worker';
   bool get _isEmployer => widget.user.role.toLowerCase() == 'employer';
@@ -2618,14 +2661,23 @@ class _ProfilePageState extends State<ProfilePage> {
   @override
   void initState() {
     super.initState();
+    _profilePhotoId = widget.user.profilePhotoId;
     _loadMedia();
   }
 
-  Future<void> _loadMedia() async {
-    if (!_isWorker && !_isEmployer) {
-      if (mounted) setState(() => _loading = false);
-      return;
+  @override
+  void didUpdateWidget(covariant ProfilePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.user.profilePhotoId != widget.user.profilePhotoId) {
+      _profilePhotoId = widget.user.profilePhotoId;
     }
+  }
+
+  Future<void> _loadMedia() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
 
     try {
       final items = await MediaService.instance.listMine();
@@ -2675,13 +2727,13 @@ class _ProfilePageState extends State<ProfilePage> {
         return;
       }
 
-      final maxBytes = videoOnly ? 25 * 1024 * 1024 : 10 * 1024 * 1024;
+      final maxBytes = videoOnly ? 150 * 1024 * 1024 : 10 * 1024 * 1024;
       if (fileSize > maxBytes) {
         messenger.showSnackBar(
           SnackBar(
             content: Text(
               videoOnly
-                  ? 'Video ဖိုင်အရွယ်အစား 25MB ထက် မကျော်ရပါ။'
+                  ? 'Video ဖိုင်အရွယ်အစား 150MB ထက် မကျော်ရပါ။'
                   : 'ဖိုင်အရွယ်အစား 10MB ထက် မကျော်ရပါ။',
             ),
           ),
@@ -2733,7 +2785,37 @@ class _ProfilePageState extends State<ProfilePage> {
     }
   }
 
+  Future<void> _selectProfilePhoto(MediaAsset asset) async {
+    if (_busy ||
+        asset.purpose != 'worker_avatar' ||
+        asset.status != 'approved') {
+      return;
+    }
+
+    setState(() => _busy = true);
+    try {
+      final updated = await MediaService.instance.selectProfilePhoto(asset.id);
+      if (!mounted) return;
+
+      setState(() {
+        _profilePhotoId = updated.profilePhotoId;
+        _busy = false;
+      });
+      widget.onUserUpdated?.call(updated);
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Profile Photo ပြောင်းလဲပြီးပါပြီ။')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Profile Photo ရွေး၍မရပါ: $e')));
+    }
+  }
+
   Future<void> _deleteMedia(MediaAsset asset) async {
+    final messenger = ScaffoldMessenger.of(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -2757,13 +2839,27 @@ class _ProfilePageState extends State<ProfilePage> {
     try {
       await MediaService.instance.delete(asset.id);
       if (!mounted) return;
-      setState(() => _media.removeWhere((item) => item.id == asset.id));
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('ဖိုင်ဖျက်ပြီးပါပြီ။')));
+      setState(() {
+        _media.removeWhere((item) => item.id == asset.id);
+        if (_profilePhotoId == asset.id) {
+          _profilePhotoId = null;
+        }
+      });
+      if (widget.user.profilePhotoId == asset.id) {
+        final updated = await (widget.authService ?? AuthService.instance)
+            .restoreSession();
+        if (updated != null && mounted) {
+          widget.onUserUpdated?.call(updated);
+        }
+      }
+      if (!mounted) return;
+      messenger.showSnackBar(
+        const SnackBar(content: Text('ဖိုင်ဖျက်ပြီးပါပြီ။')),
+      );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('ဖျက်၍မရပါ: $e')));
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('ဖျက်၍မရပါ: $e')));
     }
   }
 
@@ -2822,10 +2918,52 @@ class _ProfilePageState extends State<ProfilePage> {
     return ListView(
       padding: const EdgeInsets.all(22),
       children: [
-        const CircleAvatar(
-          radius: 42,
-          backgroundColor: gold,
-          child: Icon(Icons.person, size: 45, color: brown),
+        FutureBuilder<Uri>(
+          future: _profilePhotoId == null
+              ? null
+              : MediaService.instance.previewUrl(_profilePhotoId!),
+          builder: (context, snapshot) {
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                CircleAvatar(
+                  radius: 42,
+                  backgroundColor: gold,
+                  backgroundImage: snapshot.hasData
+                      ? NetworkImage(snapshot.data.toString())
+                      : null,
+                  child: snapshot.hasData
+                      ? null
+                      : const Icon(Icons.person, size: 45, color: brown),
+                ),
+                Positioned(
+                  right: -3,
+                  bottom: -3,
+                  child: Material(
+                    color: brown,
+                    shape: const CircleBorder(),
+                    child: InkWell(
+                      customBorder: const CircleBorder(),
+                      onTap: _busy
+                          ? null
+                          : () => _pickAndUpload(
+                              purpose: 'worker_avatar',
+                              imageOnly: true,
+                            ),
+                      child: const Padding(
+                        padding: EdgeInsets.all(9),
+                        child: Icon(
+                          Icons.camera_alt,
+                          color: Colors.white,
+                          size: 18,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            );
+          },
         ),
         const SizedBox(height: 15),
         Center(
@@ -3002,7 +3140,7 @@ class _ProfilePageState extends State<ProfilePage> {
           const SizedBox(height: 16),
         ],
 
-        if (_isWorker || _isEmployer) ...[
+        ...[
           if (_isWorker)
             Card(
               color: Colors.white,
@@ -3035,21 +3173,22 @@ class _ProfilePageState extends State<ProfilePage> {
             ),
           const SizedBox(height: 16),
           Text(
-            _isWorker ? 'My Media' : 'Company Media',
-            style: TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
+            _isWorker
+                ? 'My Media'
+                : _isEmployer
+                ? 'Company Media'
+                : 'Profile Media',
+            style: const TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 10),
-          if (_isWorker)
-            OutlinedButton.icon(
-              onPressed: _busy
-                  ? null
-                  : () => _pickAndUpload(
-                      purpose: 'worker_avatar',
-                      imageOnly: true,
-                    ),
-              icon: const Icon(Icons.account_circle_outlined),
-              label: const Text('Upload Profile Photo'),
-            ),
+          OutlinedButton.icon(
+            onPressed: _busy
+                ? null
+                : () =>
+                      _pickAndUpload(purpose: 'worker_avatar', imageOnly: true),
+            icon: const Icon(Icons.account_circle_outlined),
+            label: const Text('Upload Profile Photo'),
+          ),
           if (_isWorker)
             OutlinedButton.icon(
               onPressed: _busy
@@ -3071,7 +3210,7 @@ class _ProfilePageState extends State<ProfilePage> {
                       videoOnly: true,
                     ),
               icon: const Icon(Icons.video_library_outlined),
-              label: const Text('Upload Work Video (MP4, max 25 MB)'),
+              label: const Text('Upload Work Video (MP4, max 150 MB)'),
             ),
           if (_isWorker)
             OutlinedButton.icon(
@@ -3108,46 +3247,76 @@ class _ProfilePageState extends State<ProfilePage> {
           else
             ..._media.map(
               (asset) => Card(
-                child: ListTile(
-                  leading: _mediaThumbnail(asset),
-                  title: Text(
-                    asset.filename,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  subtitle: Text(
-                    '${_purposeLabel(asset.purpose)} • '
-                    '${_statusLabel(asset.status)} • '
-                    '${_formatSize(asset.sizeBytes)}',
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        tooltip: 'Preview / ဖွင့်ကြည့်ရန်',
-                        onPressed: _previewingMediaIds.contains(asset.id)
-                            ? null
-                            : () => _previewMedia(asset),
-                        icon: _previewingMediaIds.contains(asset.id)
-                            ? const SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
+                child: Column(
+                  children: [
+                    ListTile(
+                      leading: _mediaThumbnail(asset),
+                      title: Text(
+                        asset.filename,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      subtitle: Text(
+                        '${_purposeLabel(asset.purpose)} • '
+                        '${_statusLabel(asset.status)} • '
+                        '${_formatSize(asset.sizeBytes)}',
+                      ),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: 'Preview / ဖွင့်ကြည့်ရန်',
+                            onPressed: _previewingMediaIds.contains(asset.id)
+                                ? null
+                                : () => _previewMedia(asset),
+                            icon: _previewingMediaIds.contains(asset.id)
+                                ? const SizedBox(
+                                    width: 20,
+                                    height: 20,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : const Icon(Icons.open_in_new, color: brown),
+                          ),
+                          IconButton(
+                            tooltip: 'Delete',
+                            icon: const Icon(
+                              Icons.delete_outline,
+                              color: Colors.red,
+                            ),
+                            onPressed: () => _deleteMedia(asset),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (asset.purpose == 'worker_avatar' &&
+                        asset.status == 'approved')
+                      Align(
+                        alignment: Alignment.centerRight,
+                        child: Padding(
+                          padding: const EdgeInsets.only(right: 12, bottom: 8),
+                          child: _profilePhotoId == asset.id
+                              ? const Chip(
+                                  avatar: Icon(
+                                    Icons.check_circle,
+                                    color: Colors.green,
+                                    size: 18,
+                                  ),
+                                  label: Text('Current Profile Photo'),
+                                )
+                              : TextButton.icon(
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _selectProfilePhoto(asset),
+                                  icon: const Icon(
+                                    Icons.account_circle_outlined,
+                                  ),
+                                  label: const Text('Set as Profile Photo'),
                                 ),
-                              )
-                            : const Icon(Icons.open_in_new, color: brown),
-                      ),
-                      IconButton(
-                        tooltip: 'Delete',
-                        icon: const Icon(
-                          Icons.delete_outline,
-                          color: Colors.red,
                         ),
-                        onPressed: () => _deleteMedia(asset),
                       ),
-                    ],
-                  ),
+                  ],
                 ),
               ),
             ),

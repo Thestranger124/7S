@@ -1,4 +1,6 @@
 import jwt
+from datetime import datetime, timedelta, timezone
+from sqlalchemy import delete
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -9,18 +11,34 @@ from sqlalchemy.orm import Session
 from backend.app.core.config import settings
 from backend.app.core.database import get_db
 from backend.app.core.limiter import limiter
+from backend.app.services.phone import normalize_phone
+from backend.app.services.password_reset import (
+    generate_reset_token,
+    generate_phone_otp,
+    hash_reset_token,
+    hash_phone_otp,
+    verify_phone_otp,
+)
+from backend.app.services.notifications import (
+    send_password_reset_email,
+    send_password_reset_sms,
+)
 from backend.app.core.security import (
     create_access_token,
     hash_password,
     verify_password,
 )
 from backend.app.models import PlatformSetting, User, UserRole
+from backend.app.models.password_reset import PasswordResetChallenge
 from backend.app.schemas.auth import (
     LoginRequest,
     ProfileUpdateRequest,
     RegisterRequest,
     TokenResponse,
     UserResponse,
+    PasswordForgotRequest,
+    PhoneResetOtpRequest,
+    PasswordResetRequest,
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Authentication"])
@@ -225,13 +243,33 @@ def login(
     data: LoginRequest,
     db: Session = Depends(get_db),
 ):
-    email = str(data.email).lower()
-    user = db.scalar(select(User).where(User.email == email))
+    identifier = (
+        data.identifier.strip()
+        if data.identifier is not None
+        else str(data.email).strip()
+    )
+
+    if "@" in identifier:
+        user = db.scalar(
+            select(User).where(User.email == identifier.lower())
+        )
+    else:
+        normalized_phone = normalize_phone(identifier)
+        matches = (
+            db.scalars(
+                select(User).where(
+                    User.phone_number_normalized == normalized_phone
+                )
+            ).all()
+            if normalized_phone is not None
+            else []
+        )
+        user = matches[0] if len(matches) == 1 else None
 
     if not user or not verify_password(data.password, user.password_hash):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid email or password",
+            detail="Invalid email/phone number or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
@@ -242,7 +280,7 @@ def login(
         )
 
     return TokenResponse(
-        access_token=create_access_token(user.id),
+        access_token=create_access_token(user.id, user.token_version),
         user=user,
     )
 
@@ -274,6 +312,14 @@ def get_current_user(
 
     user = db.get(User, user_id)
     if user is None or not user.is_active:
+        raise unauthorized
+
+    token_version = payload.get("ver", 0)
+    if (
+        isinstance(token_version, bool)
+        or not isinstance(token_version, int)
+        or token_version != user.token_version
+    ):
         raise unauthorized
 
     return user

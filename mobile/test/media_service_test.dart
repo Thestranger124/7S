@@ -6,7 +6,6 @@ import 'package:cross_file/cross_file.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
-import 'package:http/testing.dart';
 
 import 'package:seven_stars/services/media_service.dart';
 
@@ -58,6 +57,32 @@ final class _MemoryPlatformFile extends PlatformFile {
   }
 }
 
+class _RequestAdapterClient extends http.BaseClient {
+  _RequestAdapterClient(this.handler);
+
+  final Future<http.Response> Function(http.Request request) handler;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    final bytes = await request.finalize().fold<BytesBuilder>(
+      BytesBuilder(),
+      (builder, chunk) => builder..add(chunk),
+    );
+    final adapted = http.Request(request.method, request.url)
+      ..headers.addAll(request.headers)
+      ..bodyBytes = bytes.takeBytes();
+
+    final response = await handler(adapted);
+    return http.StreamedResponse(
+      Stream.value(response.bodyBytes),
+      response.statusCode,
+      headers: response.headers,
+      reasonPhrase: response.reasonPhrase,
+      request: request,
+    );
+  }
+}
+
 void main() {
   group('MediaService', () {
     late MediaService service;
@@ -66,9 +91,15 @@ void main() {
       Future<http.Response> Function(http.Request request) handler, {
       String? token = 'test-token',
     }) {
+      String? pendingUploads;
       service = MediaService.forTesting(
-        client: MockClient(handler),
+        client: _RequestAdapterClient(handler),
         tokenReader: () async => token,
+        accountIdReader: () async => 'test-account-id',
+        pendingUploadsReader: (key) async => pendingUploads,
+        pendingUploadsWriter: (key, value) async {
+          pendingUploads = value;
+        },
       );
       return service;
     }
@@ -237,7 +268,7 @@ void main() {
       );
     });
 
-    test('upload accepts a valid MP4 for worker_video', () async {
+    test('upload accepts a valid MP4 using resumable TUS', () async {
       final mp4 = Uint8List.fromList([
         0x00,
         0x00,
@@ -252,31 +283,80 @@ void main() {
         0x6f,
         0x6d,
       ]);
+      var uploadedBytes = 0;
+      const tusPath = '/api/v1/media/upload/upload-1/tus';
 
       createService((request) async {
-        expect(request.method, 'POST');
-        expect(request.url.path, '/api/v1/media/upload');
-        expect(request.headers['authorization'], 'Bearer test-token');
-        expect(
-          request.headers['content-type'],
-          contains('multipart/form-data'),
-        );
-        expect(request.body, contains('worker_video'));
-        expect(request.body, contains('intro.mp4'));
+        if (request.url.path == '/api/v1/media/upload/init') {
+          expect(request.method, 'POST');
+          expect(request.headers['authorization'], 'Bearer test-token');
+          return http.Response(
+            jsonEncode({
+              'upload_id': 'upload-1',
+              'tus_endpoint': tusPath,
+              'chunk_size': 6291456,
+            }),
+            201,
+          );
+        }
 
-        return http.Response(
-          jsonEncode({
-            'id': 'video-1',
-            'original_filename': 'intro.mp4',
-            'mime_type': 'video/mp4',
-            'size_bytes': mp4.length,
-            'purpose': 'worker_video',
-            'status': 'pending',
-            'created_at': '2026-12-16T10:00:00Z',
-          }),
-          201,
-          headers: {'content-type': 'application/json'},
-        );
+        if (request.url.path == tusPath && request.method == 'POST') {
+          expect(request.headers['authorization'], 'Bearer test-token');
+          expect(request.headers['tus-resumable'], '1.0.0');
+          expect(request.headers['upload-length'], '${mp4.length}');
+          return http.Response(
+            '',
+            201,
+            headers: {
+              'location': request.url.toString(),
+              'tus-resumable': '1.0.0',
+            },
+          );
+        }
+
+        if (request.url.path == tusPath && request.method == 'HEAD') {
+          expect(request.headers['authorization'], 'Bearer test-token');
+          return http.Response(
+            '',
+            200,
+            headers: {
+              'tus-resumable': '1.0.0',
+              'upload-offset': '$uploadedBytes',
+              'upload-length': '${mp4.length}',
+            },
+          );
+        }
+
+        if (request.url.path == tusPath && request.method == 'PATCH') {
+          expect(request.headers['authorization'], 'Bearer test-token');
+          uploadedBytes += request.bodyBytes.length;
+          return http.Response(
+            '',
+            204,
+            headers: {
+              'tus-resumable': '1.0.0',
+              'upload-offset': '$uploadedBytes',
+            },
+          );
+        }
+
+        if (request.url.path == '/api/v1/media/upload/finalize') {
+          expect(request.headers['authorization'], 'Bearer test-token');
+          return http.Response(
+            jsonEncode({
+              'id': 'video-1',
+              'original_filename': 'intro.mp4',
+              'mime_type': 'video/mp4',
+              'size_bytes': mp4.length,
+              'purpose': 'worker_video',
+              'status': 'pending',
+              'created_at': '2026-12-16T10:00:00Z',
+            }),
+            200,
+          );
+        }
+
+        fail('Unexpected request: ${request.method} ${request.url}');
       });
 
       final asset = await service.upload(
@@ -284,6 +364,7 @@ void main() {
         purpose: 'worker_video',
       );
 
+      expect(uploadedBytes, mp4.length);
       expect(asset.id, 'video-1');
       expect(asset.mimeType, 'video/mp4');
       expect(asset.purpose, 'worker_video');

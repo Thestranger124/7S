@@ -16,3 +16,18 @@ htmlcov/
 
 # Local security backups
 .security_backup/
+
+# Local backups and snapshots - never commit
+backups/
+*.backup*
+*.before_*
+*.pre_*
+*.bak
+
+# Sensitive local administration utility
+/scripts/reset_owner_password.py
+
+# Accidental terminal-output artifacts
+/--short
+/0
+/t

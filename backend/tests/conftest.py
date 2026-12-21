@@ -57,6 +57,7 @@ def client():
         finally:
             session.close()
 
+    app.state.testing_session_factory = TestingSession
     app.dependency_overrides[get_db] = override_get_db
     previous_limiter_enabled = limiter.enabled
     limiter.enabled = False

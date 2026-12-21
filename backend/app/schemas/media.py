@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.app.models.media_asset import (
     MediaPurpose,
@@ -61,3 +61,24 @@ class MediaReviewRequest(BaseModel):
 class MediaPreviewResponse(BaseModel):
     signed_url: str
     expires_in: int
+
+
+class MediaUploadInitRequest(BaseModel):
+    original_filename: str = Field(min_length=1, max_length=255)
+    size_bytes: int = Field(gt=0, le=2147483647)
+    mime_type: str = Field(min_length=1, max_length=150)
+    purpose: MediaPurpose
+    company_id: str | None = None
+    caption: str | None = Field(default=None, max_length=2000)
+    alt_text: str | None = Field(default=None, max_length=500)
+
+
+class MediaUploadInitResponse(BaseModel):
+    upload_id: str
+    tus_endpoint: str
+    chunk_size: int
+    expires_at: datetime
+
+
+class MediaUploadFinalizeRequest(BaseModel):
+    upload_id: str = Field(min_length=36, max_length=36)

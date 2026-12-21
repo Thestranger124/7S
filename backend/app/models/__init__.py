@@ -13,6 +13,8 @@ __all__ = [
     "MediaPurpose",
     "MediaVisibility",
     "MediaStatus",
+    "UploadSession",
+    "UploadSessionStatus",
     "ApplicationStatus",
     "JobApplication",
     "Job",
@@ -24,8 +26,12 @@ __all__ = [
     "User",
     "UserRole",
     "UserPermission",
+    "PasswordResetChallenge",
     "AVAILABLE_PERMISSIONS",
 ]
 
 from backend.app.models.job import Job, JobStatus
 from backend.app.models.media_asset import MediaAsset, MediaPurpose, MediaVisibility, MediaStatus
+from backend.app.models.upload_session import UploadSession, UploadSessionStatus
+
+from backend.app.models.password_reset import PasswordResetChallenge

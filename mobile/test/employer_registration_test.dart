@@ -299,7 +299,7 @@ class _FakeAuthGateway implements AuthGateway {
 
   @override
   Future<AuthUser> login({
-    required String email,
+    required String identifier,
     required String password,
   }) async {
     return loginUser;

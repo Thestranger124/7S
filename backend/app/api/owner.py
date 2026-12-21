@@ -537,6 +537,23 @@ def review_media(
         asset.reviewed_at = now
         asset.rejection_reason = rejection_reason
 
+        # Automatically select an approved avatar as the owner's profile photo.
+        if (
+            data.status == MediaStatus.APPROVED
+            and asset.purpose == MediaPurpose.WORKER_AVATAR
+        ):
+            photo_owner = db.get(User, asset.owner_user_id)
+            if photo_owner is not None:
+                photo_owner.profile_photo_id = asset.id
+                db.add(
+                    AuditLog(
+                        actor_user_id=current_user.id,
+                        target_user_id=photo_owner.id,
+                        action="profile_photo.auto_selected",
+                        details={"media_id": asset.id},
+                    )
+                )
+
         db.add(
             AuditLog(
                 actor_user_id=current_user.id,

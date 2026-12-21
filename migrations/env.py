@@ -14,8 +14,11 @@ from backend.app.models import (
     MediaVisibility,
     MediaStatus,
     PlatformSetting,
+    PasswordResetChallenge,
     User,
     UserPermission,
+    UploadSession,
+    UploadSessionStatus,
 )
 
 config = context.config

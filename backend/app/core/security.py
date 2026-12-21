@@ -16,11 +16,11 @@ def verify_password(password: str, hashed: str) -> bool:
     return password_hash.verify(password, hashed)
 
 
-def create_access_token(user_id: str) -> str:
+def create_access_token(user_id: str, token_version: int = 0) -> str:
     expires = datetime.now(timezone.utc) + timedelta(
         minutes=settings.access_token_expire_minutes
     )
-    payload = {"sub": user_id, "exp": expires}
+    payload = {"sub": user_id, "exp": expires, "ver": token_version}
     return jwt.encode(
         payload,
         settings.jwt_secret_key,

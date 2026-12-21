@@ -18,7 +18,10 @@ class Settings(BaseSettings):
     rate_limit_storage_uri: str = "memory://"
     supabase_url: str | None = None
     supabase_service_role_key: SecretStr | None = None
+    supabase_publishable_key: str | None = None
     supabase_storage_bucket: str = "7stars-media"
+    password_reset_base_url: str | None = None
+    password_reset_otp_secret: SecretStr | None = None
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -73,6 +76,31 @@ class Settings(BaseSettings):
             parsed_supabase_url = urlparse(self.supabase_url)
             if parsed_supabase_url.scheme != "https" or not parsed_supabase_url.netloc:
                 raise ValueError("Supabase URL must be a valid HTTPS URL")
+
+        if self.password_reset_otp_secret is not None:
+            otp_secret = self.password_reset_otp_secret.get_secret_value()
+            if len(otp_secret) < 32:
+                raise ValueError(
+                    "Password reset OTP secret must be at least 32 characters"
+                )
+
+        if self.password_reset_base_url:
+            parsed_reset_url = urlparse(self.password_reset_base_url)
+            if (
+                parsed_reset_url.scheme not in {"http", "https"}
+                or not parsed_reset_url.hostname
+                or parsed_reset_url.username
+                or parsed_reset_url.password
+                or parsed_reset_url.query
+                or parsed_reset_url.fragment
+            ):
+                raise ValueError("Password reset base URL is invalid")
+
+            if (
+                self.environment == "production"
+                and parsed_reset_url.scheme != "https"
+            ):
+                raise ValueError("Production password reset URL must use HTTPS")
 
         return self
 

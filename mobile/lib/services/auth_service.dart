@@ -29,6 +29,7 @@ class AuthUser {
     this.skills,
     this.experience,
     this.education,
+    this.profilePhotoId,
     this.profileComplete = false,
     this.missingFields = const [],
   });
@@ -43,6 +44,7 @@ class AuthUser {
   final String? skills;
   final String? experience;
   final String? education;
+  final String? profilePhotoId;
   final bool profileComplete;
   final List<String> missingFields;
 
@@ -58,6 +60,7 @@ class AuthUser {
       skills: json['skills'] as String?,
       experience: json['experience'] as String?,
       education: json['education'] as String?,
+      profilePhotoId: json['profile_photo_id'] as String?,
       profileComplete: json['profile_complete'] as bool? ?? false,
       missingFields:
           (json['missing_fields'] as List<dynamic>?)
@@ -79,7 +82,10 @@ class EmployerRegistrationResult {
 }
 
 abstract interface class AuthGateway {
-  Future<AuthUser> login({required String email, required String password});
+  Future<AuthUser> login({
+    required String identifier,
+    required String password,
+  });
   Future<AuthUser> register({
     required String fullName,
     required String email,
@@ -100,6 +106,20 @@ abstract interface class AuthGateway {
   });
   Future<AuthUser?> restoreSession();
   Future<String?> readToken();
+}
+
+abstract interface class PasswordRecoveryGateway {
+  Future<void> requestPasswordReset({required String identifier});
+
+  Future<String> verifyPhonePasswordResetOtp({
+    required String phoneNumber,
+    required String otp,
+  });
+
+  Future<void> resetPassword({
+    required String token,
+    required String newPassword,
+  });
 }
 
 abstract interface class AuthTokenStore {
@@ -123,7 +143,7 @@ class _SecureAuthTokenStore implements AuthTokenStore {
   Future<void> delete() => _storage.delete(key: _tokenKey);
 }
 
-class AuthService implements AuthGateway {
+class AuthService implements AuthGateway, PasswordRecoveryGateway {
   AuthService._({http.Client? client, AuthTokenStore? tokenStore})
     : _client = client ?? http.Client(),
       _tokenStore = tokenStore ?? _SecureAuthTokenStore();
@@ -137,6 +157,22 @@ class AuthService implements AuthGateway {
 
   final http.Client _client;
   final AuthTokenStore _tokenStore;
+
+  AuthException _parseRecoveryError(http.Response response) {
+    if (response.statusCode == 429) {
+      return const AuthException(
+        'ကြိုးစားမှုများလွန်းနေပါသည်။ ခဏစောင့်ပြီး ပြန်လုပ်ပါ။',
+      );
+    }
+    if (response.statusCode == 400 || response.statusCode == 422) {
+      return const AuthException(
+        'အချက်အလက် မမှန်ကန်ပါ သို့မဟုတ် သက်တမ်းကုန်ဆုံးသွားပါပြီ။',
+      );
+    }
+    return const AuthException(
+      'Password ပြန်လည်သတ်မှတ်မှု မအောင်မြင်ပါ။ Network နှင့် Server ကို စစ်ဆေးပါ။',
+    );
+  }
 
   Uri _uri(String path) => Uri.parse('$apiBaseUrl$path');
 
@@ -164,7 +200,8 @@ class AuthService implements AuthGateway {
     }
 
     if (response.statusCode == 401) {
-      message = 'Email သို့မဟုတ် Password မှားယွင်းနေပါသည်။';
+      message =
+          'Email သို့မဟုတ် ဖုန်းနံပါတ် သို့မဟုတ် Password မှားယွင်းနေပါသည်။';
     } else if (response.statusCode == 403) {
       if (response.body.toLowerCase().contains('registration limit')) {
         message = 'အကောင့်ဖွင့်ခွင့် သတ်မှတ်ချက် ပြည့်သွားပါပြီ။';
@@ -182,7 +219,7 @@ class AuthService implements AuthGateway {
 
   @override
   Future<AuthUser> login({
-    required String email,
+    required String identifier,
     required String password,
   }) async {
     try {
@@ -190,7 +227,10 @@ class AuthService implements AuthGateway {
           .post(
             _uri('/api/v1/auth/login'),
             headers: _headers,
-            body: jsonEncode({'email': email.trim(), 'password': password}),
+            body: jsonEncode({
+              'identifier': identifier.trim(),
+              'password': password,
+            }),
           )
           .timeout(const Duration(seconds: 20));
 
@@ -423,6 +463,91 @@ class AuthService implements AuthGateway {
   @override
   Future<String?> readToken() {
     return _tokenStore.read();
+  }
+
+  @override
+  Future<void> requestPasswordReset({required String identifier}) async {
+    try {
+      final response = await _client
+          .post(
+            _uri('/api/v1/auth/password/forgot'),
+            headers: _headers,
+            body: jsonEncode({'identifier': identifier.trim()}),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (response.statusCode != 200) {
+        throw _parseRecoveryError(response);
+      }
+    } on AuthException {
+      rethrow;
+    } catch (_) {
+      throw const AuthException(
+        'Recovery တောင်းဆိုမှု မအောင်မြင်ပါ။ Network နှင့် Server ကို စစ်ဆေးပါ။',
+      );
+    }
+  }
+
+  @override
+  Future<String> verifyPhonePasswordResetOtp({
+    required String phoneNumber,
+    required String otp,
+  }) async {
+    try {
+      final response = await _client
+          .post(
+            _uri('/api/v1/auth/password/verify-otp'),
+            headers: _headers,
+            body: jsonEncode({
+              'phone_number': phoneNumber.trim(),
+              'otp': otp.trim(),
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (response.statusCode != 200) {
+        throw _parseRecoveryError(response);
+      }
+
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final token = data['reset_token'];
+      if (token is! String || token.isEmpty) {
+        throw const AuthException('Server မှ Reset Token မှန်ကန်စွာ မရရှိပါ။');
+      }
+      return token;
+    } on AuthException {
+      rethrow;
+    } catch (_) {
+      throw const AuthException(
+        'OTP အတည်ပြု၍ မရပါ။ Network နှင့် Server ကို စစ်ဆေးပါ။',
+      );
+    }
+  }
+
+  @override
+  Future<void> resetPassword({
+    required String token,
+    required String newPassword,
+  }) async {
+    try {
+      final response = await _client
+          .post(
+            _uri('/api/v1/auth/password/reset'),
+            headers: _headers,
+            body: jsonEncode({'token': token, 'new_password': newPassword}),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      if (response.statusCode != 200) {
+        throw _parseRecoveryError(response);
+      }
+    } on AuthException {
+      rethrow;
+    } catch (_) {
+      throw const AuthException(
+        'Password အသစ် သတ်မှတ်၍ မရပါ။ Network နှင့် Server ကို စစ်ဆေးပါ။',
+      );
+    }
   }
 
   void dispose() {

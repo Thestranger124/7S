@@ -2924,3 +2924,67 @@ def test_resume_never_uses_public_preview(client, monkeypatch):
     assert reviewed.status_code == 200
     assert reviewed.json()["visibility"] == "private"
     assert client.get(f"/api/v1/media/public/{asset_id}/preview").status_code == 404
+
+
+def test_profile_photo_upload_approval_selection_and_deletion(client, monkeypatch):
+    from backend.app.api import media
+
+    monkeypatch.setattr(media, "upload_object", lambda *args, **kwargs: None)
+    monkeypatch.setattr(media, "delete_object", lambda *args, **kwargs: None)
+
+    worker = worker_headers(client)
+
+    # Upload a new profile photo.
+    upload = client.post(
+        "/api/v1/media/upload",
+        headers=worker,
+        data={"purpose": "worker_avatar"},
+        files={"file": ("avatar.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+    )
+    assert upload.status_code == 201, upload.text
+    media_id = upload.json()["id"]
+    assert upload.json()["status"] == "pending"
+
+    # Pending photos cannot be selected.
+    pending_select = client.patch(
+        f"/api/v1/media/profile-photo/{media_id}",
+        headers=worker,
+    )
+    assert pending_select.status_code == 404
+
+    me = client.get("/api/v1/auth/me", headers=worker)
+    assert me.status_code == 200
+    assert me.json()["profile_photo_id"] is None
+
+    # Owner approval automatically selects the photo.
+    owner_auth = owner_headers(client)
+    approved = client.patch(
+        f"/api/v1/owner/media/{media_id}/review",
+        headers=owner_auth,
+        json={"status": "approved"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+
+    me = client.get("/api/v1/auth/me", headers=worker)
+    assert me.status_code == 200
+    assert me.json()["profile_photo_id"] == media_id
+
+    # The user can explicitly select the approved photo too.
+    selected = client.patch(
+        f"/api/v1/media/profile-photo/{media_id}",
+        headers=worker,
+    )
+    assert selected.status_code == 200, selected.text
+    assert selected.json()["profile_photo_id"] == media_id
+
+    # Deleting the selected photo clears the profile reference.
+    deleted = client.delete(
+        f"/api/v1/media/{media_id}",
+        headers=worker,
+    )
+    assert deleted.status_code == 204
+
+    me = client.get("/api/v1/auth/me", headers=worker)
+    assert me.status_code == 200
+    assert me.json()["profile_photo_id"] is None
