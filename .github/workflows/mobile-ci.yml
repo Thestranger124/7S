@@ -58,16 +58,66 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Build unsigned Android release APK
+      - name: Configure Android release signing
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          python3 - <<'PYKEY'
+          import base64
+          import os
+          from pathlib import Path
+
+          required = [
+              "ANDROID_KEYSTORE_BASE64",
+              "ANDROID_KEYSTORE_PASSWORD",
+              "ANDROID_KEY_ALIAS",
+              "ANDROID_KEY_PASSWORD",
+          ]
+          missing = [name for name in required if not os.environ.get(name)]
+          if missing:
+              raise SystemExit("Missing required Android signing secrets: " + ", ".join(missing))
+
+          android = Path("mobile/android")
+          keystore = android / "release-key.jks"
+          keystore.write_bytes(base64.b64decode(
+              os.environ["ANDROID_KEYSTORE_BASE64"], validate=True
+          ))
+          keystore.chmod(0o600)
+
+          def escape(value):
+              return (value.replace("\\", "\\\\")
+                           .replace("\n", "\\n")
+                           .replace("\r", "\\r")
+                           .replace(":", "\\:")
+                           .replace("=", "\\="))
+
+          props = {
+              "storeFile": "../release-key.jks",
+              "storePassword": os.environ["ANDROID_KEYSTORE_PASSWORD"],
+              "keyAlias": os.environ["ANDROID_KEY_ALIAS"],
+              "keyPassword": os.environ["ANDROID_KEY_PASSWORD"],
+          }
+          config = android / "key.properties"
+          config.write_text("".join(f"{k}={escape(v)}\n" for k, v in props.items()))
+          config.chmod(0o600)
+          print("Android release signing configured.")
+          PYKEY
+
+      - name: Build Android release APK
         run: flutter build apk --release
 
-      - name: Build unsigned Android release App Bundle
+      - name: Build Android release App Bundle
         run: flutter build appbundle --release
 
-      - name: Upload unsigned release artifacts
+      - name: Upload Android release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: seven-stars-unsigned-release
+          name: seven-stars-release
           path: |
             mobile/build/app/outputs/flutter-apk/app-release.apk
             mobile/build/app/outputs/bundle/release/app-release.aab
