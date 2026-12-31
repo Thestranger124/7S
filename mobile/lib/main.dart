@@ -1809,7 +1809,8 @@ class _JobFeedState extends State<JobFeed> {
           await LocationService.instance.getCurrentCoordinates();
       if (!mounted) return;
 
-      final nearbyJobs = await repository.listNearby(
+      final nearbyRepository = repository as NearbyJobRepository;
+      final nearbyJobs = await nearbyRepository.listNearby(
         latitude: coordinates.latitude,
         longitude: coordinates.longitude,
         radiusKm: 25,
