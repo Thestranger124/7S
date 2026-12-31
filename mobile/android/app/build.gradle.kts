@@ -2,6 +2,13 @@ import java.util.Properties
 
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
+val mapsSecrets = Properties()
+val mapsSecretsFile = rootProject.file("secrets.properties")
+if (mapsSecretsFile.exists()) {
+    mapsSecrets.load(mapsSecretsFile.inputStream())
+}
+val mapsApiKey = mapsSecrets.getProperty("MAPS_API_KEY", "").trim()
+
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(keystorePropertiesFile.inputStream())
 }
@@ -25,6 +32,7 @@ android {
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = "com.sevenstars.seven_stars"
+        manifestPlaceholders["MAPS_API_KEY"] = mapsApiKey
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion

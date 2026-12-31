@@ -74,45 +74,89 @@ class JobService implements JobRepository, NearbyJobRepository {
   static final instance = JobService._();
   final http.Client _client;
 
-  @override
-  Future<List<Job>> list() async {
-    final response = await _client
-        .get(Uri.parse('$apiBaseUrl/api/v1/jobs'))
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode != 200) {
-      throw Exception('Jobs could not be loaded (${response.statusCode}).');
+  Future<List<Job>> _fetchPage({
+    int skip = 0,
+    int limit = 100,
+    double? latitude,
+    double? longitude,
+    double radiusKm = 25,
+  }) async {
+    final query = <String, String>{
+      'skip': skip.toString(),
+      'limit': limit.toString(),
+    };
+
+    if (latitude != null && longitude != null) {
+      query['latitude'] = latitude.toString();
+      query['longitude'] = longitude.toString();
+      query['radius_km'] = radiusKm.toString();
     }
+
+    final uri = Uri.parse('$apiBaseUrl/api/v1/jobs')
+        .replace(queryParameters: query);
+
+    final response = await _client
+        .get(uri)
+        .timeout(const Duration(seconds: 20));
+
+    if (response.statusCode != 200) {
+      final kind = latitude == null
+          ? 'Jobs'
+          : 'Nearby jobs';
+      throw Exception('$kind could not be loaded (${response.statusCode}).');
+    }
+
     return (jsonDecode(response.body) as List)
         .map((item) => Job.fromJson(item as Map<String, dynamic>))
         .toList();
   }
+
+  Future<List<Job>> _fetchAllPages({
+    double? latitude,
+    double? longitude,
+    double radiusKm = 25,
+  }) async {
+    const pageSize = 100;
+    final jobsById = <String, Job>{};
+    var skip = 0;
+
+    while (true) {
+      final page = await _fetchPage(
+        skip: skip,
+        limit: pageSize,
+        latitude: latitude,
+        longitude: longitude,
+        radiusKm: radiusKm,
+      );
+
+      for (final job in page) {
+        jobsById.putIfAbsent(job.id, () => job);
+      }
+
+      if (page.length < pageSize) {
+        break;
+      }
+
+      skip += page.length;
+    }
+
+    return jobsById.values.toList();
+  }
+
+  @override
+  Future<List<Job>> list() => _fetchAllPages();
 
   @override
   Future<List<Job>> listNearby({
     required double latitude,
     required double longitude,
     double radiusKm = 25,
-  }) async {
-    final uri = Uri.parse('$apiBaseUrl/api/v1/jobs').replace(
-      queryParameters: {
-        'latitude': latitude.toString(),
-        'longitude': longitude.toString(),
-        'radius_km': radiusKm.toString(),
-      },
+  }) {
+    return _fetchAllPages(
+      latitude: latitude,
+      longitude: longitude,
+      radiusKm: radiusKm,
     );
-    final response = await _client
-        .get(uri)
-        .timeout(const Duration(seconds: 20));
-
-    if (response.statusCode != 200) {
-      throw Exception(
-        'Nearby jobs could not be loaded (${response.statusCode}).',
-      );
-    }
-
-    return (jsonDecode(response.body) as List)
-        .map((item) => Job.fromJson(item as Map<String, dynamic>))
-        .toList();
   }
 
   @override

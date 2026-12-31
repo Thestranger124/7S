@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import math
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
@@ -55,46 +55,78 @@ def list_public_jobs(
     )
 
     if latitude is not None and longitude is not None:
-        lat_delta = radius_km / 111.045
-        lon_delta = min(
-            180.0,
-            radius_km / (
-                111.045 * max(abs(math.cos(math.radians(latitude))), 0.01)
-            ),
+        angular_radius = radius_km / 6371.0
+        lat_delta = math.degrees(angular_radius)
+        latitude_radians = math.radians(latitude)
+        longitude_ratio = (
+            math.sin(angular_radius) / math.cos(latitude_radians)
         )
-        statement = statement.where(
+        crosses_pole = (
+            latitude + lat_delta >= 90.0
+            or latitude - lat_delta <= -90.0
+        )
+        if crosses_pole or longitude_ratio >= 1.0:
+            lon_delta = 180.0
+        else:
+            lon_delta = math.degrees(math.asin(longitude_ratio))
+
+        west = longitude - lon_delta
+        east = longitude + lon_delta
+
+        gps_filters = [
             Job.latitude.is_not(None),
             Job.longitude.is_not(None),
             Job.latitude >= max(-90.0, latitude - lat_delta),
             Job.latitude <= min(90.0, latitude + lat_delta),
-            Job.longitude >= longitude - lon_delta,
-            Job.longitude <= longitude + lon_delta,
-        )
-
-        jobs = db.scalars(statement).all()
-
-        def distance_km(job):
-            lat1 = math.radians(latitude)
-            lat2 = math.radians(job.latitude)
-            dlat = lat2 - lat1
-            dlon = math.radians(job.longitude - longitude)
-            value = (
-                math.sin(dlat / 2) ** 2
-                + math.cos(lat1) * math.cos(lat2)
-                * math.sin(dlon / 2) ** 2
-            )
-            return 6371.0 * 2 * math.asin(min(1.0, math.sqrt(value)))
-
-        nearby = [
-            (distance_km(job), job)
-            for job in jobs
         ]
-        nearby = [item for item in nearby if item[0] <= radius_km]
-        nearby.sort(key=lambda item: item[0])
-        return [job for _, job in nearby[skip:skip + limit]]
+
+        if lon_delta < 180.0:
+            if west < -180.0:
+                gps_filters.append(
+                    or_(
+                        Job.longitude >= west + 360.0,
+                        Job.longitude <= east,
+                    )
+                )
+            elif east > 180.0:
+                gps_filters.append(
+                    or_(
+                        Job.longitude >= west,
+                        Job.longitude <= east - 360.0,
+                    )
+                )
+            else:
+                gps_filters.extend([
+                    Job.longitude >= west,
+                    Job.longitude <= east,
+                ])
+
+        statement = statement.where(*gps_filters)
+
+        latitude_delta = func.radians(Job.latitude) - latitude_radians
+        longitude_delta = func.radians(Job.longitude) - math.radians(longitude)
+        sin_latitude = func.sin(latitude_delta / 2.0)
+        sin_longitude = func.sin(longitude_delta / 2.0)
+
+        # Haversine "a" value: monotonic with distance for this radius.
+        distance_a = (
+            sin_latitude * sin_latitude
+            + math.cos(latitude_radians)
+            * func.cos(func.radians(Job.latitude))
+            * sin_longitude * sin_longitude
+        )
+        radius_threshold = math.sin(angular_radius / 2.0) ** 2
+
+        return db.scalars(
+            statement
+            .where(distance_a <= radius_threshold)
+            .order_by(distance_a.asc(), Job.id.asc())
+            .offset(skip)
+            .limit(limit)
+        ).all()
 
     return db.scalars(
-        statement.order_by(Job.created_at.desc())
+        statement.order_by(Job.created_at.desc(), Job.id.asc())
         .offset(skip)
         .limit(limit)
     ).all()

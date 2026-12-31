@@ -18,6 +18,7 @@ import 'services/job_review_service.dart';
 import 'services/permission_service.dart';
 import 'pages/application_pages.dart';
 import 'pages/employer_job_management_page.dart';
+import 'pages/smart_job_radar_page.dart';
 
 import 'package:file_picker/file_picker.dart';
 
@@ -94,6 +95,7 @@ class SevenStarsApp extends StatelessWidget {
           elevation: 0,
         ),
       ),
+      navigatorObservers: [sevenStarsRouteObserver],
       home: const AppGate(),
     );
   }
@@ -659,7 +661,7 @@ class _GuestHomeShellState extends State<GuestHomeShell> {
   Widget build(BuildContext context) {
     final pages = <Widget>[
       DashboardPage(jobService: widget.jobService),
-      JobsPage(jobService: widget.jobService),
+      JobsPage(jobService: widget.jobService, isVisible: selected == 1),
       CompaniesPage(companyService: widget.companyService),
       GuestAccountPage(authService: widget.authService),
     ];
@@ -1513,6 +1515,7 @@ class _HomeShellState extends State<HomeShell> {
         authService: widget.authService,
         jobService: widget.jobService,
         applicationService: widget.applicationService,
+        isVisible: selected == 1,
       ),
       const SavedPage(),
       const CompaniesPage(),
@@ -1684,19 +1687,32 @@ class JobsPage extends StatelessWidget {
     this.user,
     this.authService,
     this.applicationService,
+    this.isVisible = true,
   });
 
   final JobRepository? jobService;
   final AuthUser? user;
   final AuthGateway? authService;
   final ApplicationRepository? applicationService;
+  final bool isVisible;
 
   @override
-  Widget build(BuildContext context) => JobFeed(
+  Widget build(BuildContext context) => SmartJobRadarPage(
+    isVisible: isVisible,
     jobService: jobService,
-    user: user,
-    authService: authService,
-    applicationService: applicationService,
+    onJobSelected: (job) {
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => JobDetailsPage(
+            jobId: job.id,
+            jobService: jobService,
+            authService: authService,
+            user: user,
+            applicationService: applicationService,
+          ),
+        ),
+      );
+    },
   );
 }
 

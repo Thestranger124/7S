@@ -1381,6 +1381,247 @@ def test_public_jobs_can_be_searched_by_nearest_gps_location(client):
     assert [item["title"] for item in short_radius.json()] == ["Near GPS Job"]
 
 
+
+def test_public_jobs_gps_search_crosses_east_date_line(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    locations = [
+        ("East Date Line Nearby", 0.0, -179.95),
+        ("East Date Line Inside", 0.0, 179.80),
+        ("East Date Line Outside", 0.0, -179.00),
+    ]
+
+    for title, latitude, longitude in locations:
+        payload = job_payload(company_id, title)
+        payload["latitude"] = latitude
+        payload["longitude"] = longitude
+        created = client.post("/api/v1/jobs", headers=employer, json=payload)
+        assert created.status_code == 201
+
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    response = client.get(
+        "/api/v1/jobs",
+        params={"latitude": 0.0, "longitude": 179.9, "radius_km": 30},
+    )
+    assert response.status_code == 200
+    titles = [item["title"] for item in response.json()]
+    assert "East Date Line Nearby" in titles
+    assert "East Date Line Inside" in titles
+    assert "East Date Line Outside" not in titles
+
+
+def test_public_jobs_gps_search_crosses_west_date_line(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    locations = [
+        ("West Date Line Nearby", 0.0, 179.95),
+        ("West Date Line Inside", 0.0, -179.80),
+        ("West Date Line Outside", 0.0, 179.00),
+    ]
+
+    for title, latitude, longitude in locations:
+        payload = job_payload(company_id, title)
+        payload["latitude"] = latitude
+        payload["longitude"] = longitude
+        created = client.post("/api/v1/jobs", headers=employer, json=payload)
+        assert created.status_code == 201
+
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    response = client.get(
+        "/api/v1/jobs",
+        params={"latitude": 0.0, "longitude": -179.9, "radius_km": 30},
+    )
+    assert response.status_code == 200
+    titles = [item["title"] for item in response.json()]
+    assert "West Date Line Nearby" in titles
+    assert "West Date Line Inside" in titles
+    assert "West Date Line Outside" not in titles
+
+
+def test_public_jobs_gps_search_near_pole_checks_all_longitudes(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    locations = [
+        ("Polar Nearby Across Longitude", 89.9, 90.0),
+        ("Polar Outside Radius", 89.9, 180.0),
+    ]
+
+    for title, latitude, longitude in locations:
+        payload = job_payload(company_id, title)
+        payload["latitude"] = latitude
+        payload["longitude"] = longitude
+        created = client.post("/api/v1/jobs", headers=employer, json=payload)
+        assert created.status_code == 201
+
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    response = client.get(
+        "/api/v1/jobs",
+        params={"latitude": 89.9, "longitude": 0.0, "radius_km": 20},
+    )
+    assert response.status_code == 200
+    titles = [item["title"] for item in response.json()]
+    assert "Polar Nearby Across Longitude" in titles
+    assert "Polar Outside Radius" not in titles
+
+
+def test_public_jobs_gps_search_high_latitude_bounding_box(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    locations = [
+        ("High Latitude Inside Radius", 85.0, 53.0),
+        ("High Latitude Outside Radius", 85.0, 70.0),
+    ]
+
+    for title, latitude, longitude in locations:
+        payload = job_payload(company_id, title)
+        payload["latitude"] = latitude
+        payload["longitude"] = longitude
+        created = client.post("/api/v1/jobs", headers=employer, json=payload)
+        assert created.status_code == 201
+
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    response = client.get(
+        "/api/v1/jobs",
+        params={"latitude": 85.0, "longitude": 0.0, "radius_km": 500},
+    )
+    assert response.status_code == 200
+    titles = [item["title"] for item in response.json()]
+    assert "High Latitude Inside Radius" in titles
+    assert "High Latitude Outside Radius" not in titles
+
+
+def test_public_jobs_gps_search_respects_radius_boundary(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    locations = [
+        ("Inside One KM GPS Job", 0.0089, 0.0),
+        ("At One KM GPS Job", 0.008993216059187304, 0.0),
+        ("Outside One KM GPS Job", 0.0091, 0.0),
+    ]
+    for title, latitude, longitude in locations:
+        payload = job_payload(company_id, title)
+        payload["latitude"] = latitude
+        payload["longitude"] = longitude
+        created = client.post("/api/v1/jobs", headers=employer, json=payload)
+        assert created.status_code == 201
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    response = client.get(
+        "/api/v1/jobs",
+        params={"latitude": 0.0, "longitude": 0.0, "radius_km": 1},
+    )
+    assert response.status_code == 200
+    titles = {item["title"] for item in response.json()}
+    assert "Inside One KM GPS Job" in titles
+    assert "At One KM GPS Job" in titles
+    assert "Outside One KM GPS Job" not in titles
+
+
+def test_public_jobs_gps_search_excludes_jobs_without_coordinates(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+
+    jobs = [
+        ("Job Without GPS Coordinates", None, None),
+        ("Job With GPS Coordinates", 16.8661, 96.1951),
+    ]
+    for title, latitude, longitude in jobs:
+        payload = job_payload(company_id, title)
+        if latitude is not None:
+            payload["latitude"] = latitude
+            payload["longitude"] = longitude
+        created = client.post("/api/v1/jobs", headers=employer, json=payload)
+        assert created.status_code == 201
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    response = client.get(
+        "/api/v1/jobs",
+        params={"latitude": 16.8661, "longitude": 96.1951, "radius_km": 5},
+    )
+    assert response.status_code == 200
+    titles = {item["title"] for item in response.json()}
+    assert "Job With GPS Coordinates" in titles
+    assert "Job Without GPS Coordinates" not in titles
+
+
+def test_public_jobs_gps_pagination_has_stable_distance_ties(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+    owner = owner_headers(client)
+    created_ids = []
+
+    for index in range(3):
+        payload = job_payload(company_id, f"Equal Distance Job {index}")
+        payload["latitude"] = 16.8661
+        payload["longitude"] = 96.1951
+        created = client.post("/api/v1/jobs", headers=employer, json=payload)
+        assert created.status_code == 201
+        created_ids.append(created.json()["id"])
+
+        approved = client.patch(
+            f"/api/v1/jobs/{created.json()['id']}/review",
+            headers=owner,
+            json={"status": "approved"},
+        )
+        assert approved.status_code == 200
+
+    params = {"latitude": 16.8661, "longitude": 96.1951, "radius_km": 5}
+    first = client.get("/api/v1/jobs", params={**params, "skip": 0, "limit": 2})
+    second = client.get("/api/v1/jobs", params={**params, "skip": 2, "limit": 2})
+
+    assert first.status_code == 200
+    assert second.status_code == 200
+    first_ids = [item["id"] for item in first.json()]
+    second_ids = [item["id"] for item in second.json()]
+    assert len(first_ids) == 2
+    assert len(second_ids) == 1
+    assert first_ids + second_ids == sorted(created_ids)
+
 def test_public_job_gps_search_requires_coordinate_pair(client):
     response = client.get(
         "/api/v1/jobs",
@@ -1393,6 +1634,58 @@ def test_public_job_gps_search_requires_coordinate_pair(client):
         params={"longitude": 96.1951},
     )
     assert response.status_code == 422
+
+
+def test_job_gps_schema_validation_and_coordinate_clearing(client):
+    employer = register_employer_headers(client)
+    company_id = create_approved_company(client, employer)
+
+    incomplete_payload = job_payload(company_id, "Incomplete GPS Job")
+    incomplete_payload["latitude"] = 16.8661
+    response = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=incomplete_payload,
+    )
+    assert response.status_code == 422
+
+    out_of_range_payload = job_payload(company_id, "Out Of Range GPS Job")
+    out_of_range_payload["latitude"] = 91
+    out_of_range_payload["longitude"] = 96.1951
+    response = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=out_of_range_payload,
+    )
+    assert response.status_code == 422
+
+    payload = job_payload(company_id, "Coordinate Clearing Job")
+    payload["latitude"] = 16.8661
+    payload["longitude"] = 96.1951
+    created = client.post(
+        "/api/v1/jobs",
+        headers=employer,
+        json=payload,
+    )
+    assert created.status_code == 201
+    job_id = created.json()["id"]
+
+    incomplete_clear = client.patch(
+        f"/api/v1/jobs/{job_id}",
+        headers=employer,
+        json={"latitude": None},
+    )
+    assert incomplete_clear.status_code == 422
+
+    cleared = client.patch(
+        f"/api/v1/jobs/{job_id}",
+        headers=employer,
+        json={"latitude": None, "longitude": None},
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["latitude"] is None
+    assert cleared.json()["longitude"] is None
+    assert cleared.json()["status"] == "pending"
 
 
 def test_job_gps_update_requires_pair_and_owner_reapproval(client):

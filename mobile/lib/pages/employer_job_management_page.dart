@@ -1,6 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 
+import 'package:google_maps_flutter/google_maps_flutter.dart';
+
 import '../services/location_service.dart';
+import 'job_location_picker_page.dart';
 
 import '../services/company_service.dart';
 import '../services/employer_job_service.dart';
@@ -213,6 +216,25 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
       _latitude = null;
       _longitude = null;
       _clearCoordinates = true;
+    });
+  }
+
+  Future<void> _chooseMapLocation() async {
+    final selected = await Navigator.of(context).push<LatLng>(
+      MaterialPageRoute(
+        builder: (_) => JobLocationPickerPage(
+          initialLatitude: _latitude,
+          initialLongitude: _longitude,
+        ),
+      ),
+    );
+
+    if (!mounted || selected == null) return;
+
+    setState(() {
+      _latitude = selected.latitude;
+      _longitude = selected.longitude;
+      _clearCoordinates = false;
     });
   }
 
@@ -431,6 +453,13 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
                     : null,
               ),
               const SizedBox(height: 4),
+              OutlinedButton.icon(
+                key: const ValueKey('job-choose-map-location'),
+                onPressed: _chooseMapLocation,
+                icon: const Icon(Icons.map_outlined),
+                label: const Text('Choose location on map'),
+              ),
+              const SizedBox(height: 6),
               OutlinedButton.icon(
                 key: const ValueKey('job-use-current-location'),
                 onPressed: _gettingLocation ? null : _useCurrentLocation,

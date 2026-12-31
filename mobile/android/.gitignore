@@ -12,3 +12,7 @@ GeneratedPluginRegistrant.java
 key.properties
 **/*.keystore
 **/*.jks
+
+# Local API keys and secrets - never commit
+/secrets.properties
+/maps-secrets.properties
