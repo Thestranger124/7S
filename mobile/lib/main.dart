@@ -1722,6 +1722,7 @@ class JobFeed extends StatefulWidget {
 class _JobFeedState extends State<JobFeed> {
   late Future<List<Job>> _jobs;
   bool _nearbyOnly = false;
+  bool _searchingNearby = false;
 
   @override
   void initState() {
@@ -1748,9 +1749,19 @@ class _JobFeedState extends State<JobFeed> {
         children: [
           FilledButton.icon(
             key: const ValueKey('jobs-nearby-search'),
-            onPressed: _searchNearby,
-            icon: const Icon(Icons.my_location),
-            label: const Text('အနီးအနားအလုပ်များ ရှာရန်'),
+            onPressed: _searchingNearby ? null : _searchNearby,
+            icon: _searchingNearby
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.my_location),
+            label: Text(
+              _searchingNearby
+                  ? 'တည်နေရာ ရှာဖွေနေသည်...'
+                  : 'အနီးအနားအလုပ်များ ရှာရန်',
+            ),
           ),
           if (_nearbyOnly)
             TextButton.icon(
@@ -1764,16 +1775,41 @@ class _JobFeedState extends State<JobFeed> {
     );
   }
 
+  Future<void> _openLocationRecoverySettings(
+    LocationRecoveryAction action,
+  ) async {
+    try {
+      final opened =
+          await LocationService.instance.openRecoverySettings(action);
+      if (mounted && !opened) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။'),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _searchNearby() async {
     final repository = widget.jobService ?? JobService.instance;
-    if (repository is! NearbyJobRepository) return;
+    if (repository is! NearbyJobRepository || _searchingNearby) return;
 
+    setState(() => _searchingNearby = true);
     try {
-      final coordinates = await LocationService.instance
-          .getCurrentCoordinates();
+      final coordinates =
+          await LocationService.instance.getCurrentCoordinates();
       if (!mounted) return;
 
-      final nearbyJobs = await (repository as NearbyJobRepository).listNearby(
+      final nearbyJobs = await repository.listNearby(
         latitude: coordinates.latitude,
         longitude: coordinates.longitude,
         radiusKm: 25,
@@ -1787,15 +1823,34 @@ class _JobFeedState extends State<JobFeed> {
 
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(
-            'အနီးအနားရှိ အလုပ် ${nearbyJobs.length} ခု တွေ့ရှိသည်။',
-          ),
+          content: Text('အနီးအနားရှိ အလုပ် ${nearbyJobs.length} ခု တွေ့ရှိသည်။'),
         ),
       );
-    } catch (e) {
+    } on LocationServiceException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('အနီးအနားအလုပ် ရှာမရပါ: $e')));
+      final action = e.recoveryAction;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          action: action == null
+              ? null
+              : SnackBarAction(
+                  label: 'Settings',
+                  onPressed: () => _openLocationRecoverySettings(action),
+                ),
+        ),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('အနီးအနားအလုပ် ရှာမရပါ။ GPS နှင့် အင်တာနက်ကို စစ်ဆေးပြီး ပြန်ကြိုးစားပါ။'),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _searchingNearby = false);
+      }
     }
   }
 

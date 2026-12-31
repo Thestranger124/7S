@@ -25,6 +25,9 @@ class FakeGeolocatorPlatform extends GeolocatorPlatform {
   int checkCalls = 0;
   int requestCalls = 0;
   int positionCalls = 0;
+  int openAppSettingsCalls = 0;
+  int openLocationSettingsCalls = 0;
+  bool settingsOpened = true;
   LocationSettings? receivedSettings;
 
   @override
@@ -40,6 +43,18 @@ class FakeGeolocatorPlatform extends GeolocatorPlatform {
   Future<LocationPermission> requestPermission() async {
     requestCalls++;
     return requestedPermission;
+  }
+
+  @override
+  Future<bool> openAppSettings() async {
+    openAppSettingsCalls++;
+    return settingsOpened;
+  }
+
+  @override
+  Future<bool> openLocationSettings() async {
+    openLocationSettingsCalls++;
+    return settingsOpened;
   }
 
   @override
@@ -109,6 +124,26 @@ void main() {
 
       expect(fake.requestCalls, 0);
       expect(fake.positionCalls, 0);
+    });
+
+    test('opens location settings for GPS recovery', () async {
+      final opened = await LocationService.instance.openRecoverySettings(
+        LocationRecoveryAction.openLocationSettings,
+      );
+
+      expect(opened, isTrue);
+      expect(fake.openLocationSettingsCalls, 1);
+      expect(fake.openAppSettingsCalls, 0);
+    });
+
+    test('opens app settings for permission recovery', () async {
+      final opened = await LocationService.instance.openRecoverySettings(
+        LocationRecoveryAction.openAppSettings,
+      );
+
+      expect(opened, isTrue);
+      expect(fake.openAppSettingsCalls, 1);
+      expect(fake.openLocationSettingsCalls, 0);
     });
 
     test('returns coordinates after permission is granted', () async {

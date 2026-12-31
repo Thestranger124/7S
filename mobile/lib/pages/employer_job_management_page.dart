@@ -137,14 +137,37 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
     setState(() => _showForm = true);
   }
 
+  Future<void> _openLocationRecoverySettings(
+    LocationRecoveryAction action,
+  ) async {
+    try {
+      final opened =
+          await LocationService.instance.openRecoverySettings(action);
+      if (mounted && !opened) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။'),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _useCurrentLocation() async {
     if (_gettingLocation) return;
 
     setState(() => _gettingLocation = true);
-
     try {
-      final coordinates = await LocationService.instance
-          .getCurrentCoordinates();
+      final coordinates =
+          await LocationService.instance.getCurrentCoordinates();
 
       if (!mounted) return;
 
@@ -154,17 +177,29 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
         _clearCoordinates = false;
       });
 
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('GPS တည်နေရာ ရရှိပါပြီ။')));
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('GPS တည်နေရာ ရရှိပါပြီ။')),
+      );
     } on LocationServiceException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+      final action = e.recoveryAction;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          action: action == null
+              ? null
+              : SnackBarAction(
+                  label: 'Settings',
+                  onPressed: () => _openLocationRecoverySettings(action),
+                ),
+        ),
+      );
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('GPS တည်နေရာ ရယူ၍မရပါ။ ပြန်ကြိုးစားပါ။')),
+        const SnackBar(
+          content: Text('GPS တည်နေရာ ရယူ၍မရပါ။ ပြန်ကြိုးစားပါ။'),
+        ),
       );
     } finally {
       if (mounted) {

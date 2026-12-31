@@ -2,10 +2,16 @@ import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
 
+enum LocationRecoveryAction {
+  openLocationSettings,
+  openAppSettings,
+}
+
 class LocationServiceException implements Exception {
-  const LocationServiceException(this.message);
+  const LocationServiceException(this.message, {this.recoveryAction});
 
   final String message;
+  final LocationRecoveryAction? recoveryAction;
 
   @override
   String toString() => message;
@@ -26,11 +32,20 @@ class LocationService {
 
   static final instance = LocationService._();
 
+  Future<bool> openRecoverySettings(LocationRecoveryAction action) {
+    return switch (action) {
+      LocationRecoveryAction.openLocationSettings =>
+        Geolocator.openLocationSettings(),
+      LocationRecoveryAction.openAppSettings => Geolocator.openAppSettings(),
+    };
+  }
+
   Future<UserCoordinates> getCurrentCoordinates() async {
     final enabled = await Geolocator.isLocationServiceEnabled();
     if (!enabled) {
       throw const LocationServiceException(
         'ဖုန်း၏ Location / GPS ကို ဖွင့်ပေးပါ။',
+        recoveryAction: LocationRecoveryAction.openLocationSettings,
       );
     }
 
@@ -49,6 +64,7 @@ class LocationService {
     if (permission == LocationPermission.deniedForever) {
       throw const LocationServiceException(
         'တည်နေရာ Permission ကို ပိတ်ထားသည်။ App Settings မှ ခွင့်ပြုပေးပါ။',
+        recoveryAction: LocationRecoveryAction.openAppSettings,
       );
     }
 
