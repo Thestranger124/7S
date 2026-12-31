@@ -2,7 +2,6 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:flutter/material.dart' show AnimationController, AnimatedBuilder, ModalRoute, PageRoute, RouteAware, RouteObserver, SingleTickerProviderStateMixin;
 import 'package:material_ui/material_ui.dart';
 
 import '../services/job_service.dart';
@@ -313,7 +312,8 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
         throw Exception('Nearby job search is unavailable.');
       }
 
-      final nearby = await repository.listNearby(
+      final nearbyRepository = repository as NearbyJobRepository;
+      final nearby = await nearbyRepository.listNearby(
         latitude: center.latitude,
         longitude: center.longitude,
         radiusKm: requestedRadiusKm,
