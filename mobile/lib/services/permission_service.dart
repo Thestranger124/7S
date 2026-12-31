@@ -119,6 +119,11 @@ class PermissionService implements PermissionRepository {
         null,
         'Invalid permissions response. / ခွင့်ပြုချက်အချက်အလက် မှားယွင်းနေပါသည်။',
       );
+    } on TypeError {
+      throw const PermissionServiceException(
+        null,
+        'Invalid permissions response. / ခွင့်ပြုချက်အချက်အလက် မှားယွင်းနေပါသည်။',
+      );
     } catch (_) {
       throw const PermissionServiceException(
         null,
