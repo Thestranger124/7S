@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:geolocator/geolocator.dart';
 
 class LocationServiceException implements Exception {
@@ -50,16 +52,37 @@ class LocationService {
       );
     }
 
-    final position = await Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        timeLimit: Duration(seconds: 20),
-      ),
-    );
+    late final Position position;
+    try {
+      position = await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high,
+          timeLimit: Duration(seconds: 20),
+        ),
+      );
+    } on TimeoutException {
+      throw const LocationServiceException(
+        'တည်နေရာရယူရန် အချိန်ကြာနေပါသည်။ GPS နှင့် အင်တာနက်ချိတ်ဆက်မှုကို စစ်ဆေးပြီး ပြန်ကြိုးစားပါ။',
+      );
+    }
+
+    final latitude = position.latitude;
+    final longitude = position.longitude;
+
+    if (!latitude.isFinite ||
+        !longitude.isFinite ||
+        latitude < -90 ||
+        latitude > 90 ||
+        longitude < -180 ||
+        longitude > 180) {
+      throw const LocationServiceException(
+        'GPS မှ ရရှိသော တည်နေရာအချက်အလက် မမှန်ကန်ပါ။ ပြန်ကြိုးစားပါ။',
+      );
+    }
 
     return UserCoordinates(
-      latitude: position.latitude,
-      longitude: position.longitude,
+      latitude: latitude,
+      longitude: longitude,
     );
   }
 }
