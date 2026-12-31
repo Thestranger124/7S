@@ -103,6 +103,8 @@ void main() {
 
     await tester.tap(find.text('အလုပ်များ').first);
     await tester.pumpAndSettle();
+    await tester.tap(find.text('List'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text(jobs.job.title));
     await tester.pumpAndSettle();
     await tester.tap(find.text('အလုပ်လျှောက်ထားမည်'));
