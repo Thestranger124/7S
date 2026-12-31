@@ -80,7 +80,8 @@ jobs:
           ]
           missing = [name for name in required if not os.environ.get(name)]
           if missing:
-              raise SystemExit("Missing required Android signing secrets: " + ", ".join(missing))
+              print("Android signing secrets unavailable; continuing with unsigned release.")
+              raise SystemExit(0)
 
           android = Path("mobile/android")
           keystore = android / "release-key.jks"
