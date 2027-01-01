@@ -1,7 +1,9 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb, TargetPlatform;
+
+import 'package:maplibre/maplibre.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/job_service.dart';
@@ -15,11 +17,13 @@ class SmartJobRadarPage extends StatefulWidget {
     super.key,
     this.jobService,
     this.isVisible = true,
+    this.initialMapMode = true,
     required this.onJobSelected,
   });
 
   final JobRepository? jobService;
   final bool isVisible;
+  final bool initialMapMode;
   final ValueChanged<Job> onJobSelected;
 
   @override
@@ -28,23 +32,27 @@ class SmartJobRadarPage extends StatefulWidget {
 
 class _SmartJobRadarPageState extends State<SmartJobRadarPage>
     with SingleTickerProviderStateMixin, RouteAware {
-  static const LatLng _myanmarCenter = LatLng(19.75, 96.1);
-  static const ClusterManagerId _clusterId =
-      ClusterManagerId('seven-stars-public-jobs');
+  static const Geographic _myanmarCenter = Geographic(lon: 96.1, lat: 19.75);
+  static const String _mapStyleUrl =
+      'https://tiles.openfreemap.org/styles/liberty';
+
+  bool get _supportsMapLibre =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
   late final JobRepository _jobs;
   late Future<List<Job>> _loadingJobs;
 
-  GoogleMapController? _mapController;
+  MapController? _mapController;
   late final AnimationController _pulseController;
-  late BitmapDescriptor _jobMarkerIcon;
   List<Job> _allJobs = [];
   List<Job> _visibleJobs = [];
-  Set<Marker> _cachedMarkers = {};
+  List<Marker> _cachedMarkers = [];
   int _cachedCoordinateCount = 0;
   Job? _selectedJob;
 
-  bool _mapMode = true;
+  late bool _mapMode;
   bool _nearbyOnly = false;
   bool _loadingNearby = false;
   bool _nearbySearchPending = false;
@@ -52,21 +60,18 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
   bool _showPreview = false;
 
   double _radiusKm = 25;
-  LatLng? _searchCenter;
+  Geographic? _searchCenter;
   PageRoute<dynamic>? _subscribedRoute;
 
   @override
   void initState() {
     super.initState();
+    _mapMode = widget.initialMapMode && _supportsMapLibre;
     _jobs = widget.jobService ?? JobService.instance;
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 2200),
     );
-    _jobMarkerIcon = BitmapDescriptor.defaultMarkerWithHue(
-      BitmapDescriptor.hueYellow,
-    );
-    _loadGoldStarMarker();
     _loadingJobs = _loadAllJobs();
   }
 
@@ -149,126 +154,76 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
         lng <= 180;
   }
 
-  Future<void> _loadGoldStarMarker() async {
-    try {
-      final icon = await _createGoldStarMarker();
-      if (!mounted) return;
-      setState(() {
-        _jobMarkerIcon = icon;
-        _refreshMarkerCache();
-      });
-    } catch (_) {
-      // Keep the default yellow marker if custom rendering is unavailable.
-    }
-  }
-
-  Future<BitmapDescriptor> _createGoldStarMarker() async {
-    const width = 96;
-    const height = 112;
-    final recorder = ui.PictureRecorder();
-    final canvas = ui.Canvas(recorder);
-
-    final points = <ui.Offset>[];
-    for (var i = 0; i < 10; i++) {
-      final radius = i.isEven ? 39.0 : 18.0;
-      final angle = -math.pi / 2 + i * math.pi / 5;
-      points.add(
-        ui.Offset(
-          width / 2 + math.cos(angle) * radius,
-          47 + math.sin(angle) * radius,
+  static Widget _buildJobCluster(BuildContext context, MarkerCluster cluster) {
+    return Container(
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        color: const Color(0xFFD6A63C),
+        shape: BoxShape.circle,
+        border: Border.all(color: const Color(0xFF49331F), width: 2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x44000000),
+            blurRadius: 5,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      alignment: Alignment.center,
+      child: Text(
+        '${cluster.count}',
+        style: const TextStyle(
+          color: Color(0xFF49331F),
+          fontSize: 15,
+          fontWeight: FontWeight.bold,
         ),
-      );
-    }
-
-    final star = ui.Path()..moveTo(points.first.dx, points.first.dy);
-    for (final point in points.skip(1)) {
-      star.lineTo(point.dx, point.dy);
-    }
-    star.close();
-
-    final tail = ui.Path()
-      ..moveTo(37, 72)
-      ..lineTo(48, 105)
-      ..lineTo(59, 72)
-      ..close();
-
-    final shadowPaint = ui.Paint()
-      ..color = const ui.Color(0x55000000)
-      ..maskFilter = const ui.MaskFilter.blur(ui.BlurStyle.normal, 5);
-
-    canvas.drawPath(tail.shift(const ui.Offset(0, 3)), shadowPaint);
-    canvas.drawPath(star.shift(const ui.Offset(0, 3)), shadowPaint);
-
-    final outlinePaint = ui.Paint()
-      ..color = const ui.Color(0xFF49331F)
-      ..style = ui.PaintingStyle.stroke
-      ..strokeWidth = 7
-      ..strokeJoin = ui.StrokeJoin.round;
-
-    final tailFill = ui.Paint()
-      ..shader = ui.Gradient.linear(
-        const ui.Offset(35, 70),
-        const ui.Offset(60, 105),
-        const [ui.Color(0xFFD6A63C), ui.Color(0xFFB77B20)],
-      );
-
-    final starFill = ui.Paint()
-      ..shader = ui.Gradient.linear(
-        const ui.Offset(20, 12),
-        const ui.Offset(75, 82),
-        const [ui.Color(0xFFFFE7A0), ui.Color(0xFFD6A63C), ui.Color(0xFFB77B20)],
-        const [0.0, 0.55, 1.0],
-      );
-
-    canvas.drawPath(tail, tailFill);
-    canvas.drawPath(tail, outlinePaint);
-    canvas.drawPath(star, starFill);
-    canvas.drawPath(star, outlinePaint);
-
-    final highlightPaint = ui.Paint()
-      ..color = const ui.Color(0x99FFFFFF);
-    canvas.drawCircle(const ui.Offset(37, 29), 5, highlightPaint);
-
-    final picture = recorder.endRecording();
-    final image = await picture.toImage(width, height);
-    picture.dispose();
-
-    try {
-      final data = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (data == null) {
-        throw StateError('Could not encode gold star marker.');
-      }
-      return BitmapDescriptor.bytes(data.buffer.asUint8List());
-    } finally {
-      image.dispose();
-    }
+      ),
+    );
   }
 
   void _refreshMarkerCache() {
-    final markers = <Marker>{};
+    final markers = <Marker>[];
     var coordinateCount = 0;
 
     for (final job in _visibleJobs) {
       if (!_hasValidCoordinates(job)) continue;
-
       coordinateCount++;
+
       markers.add(
         Marker(
-          markerId: MarkerId(job.id),
-          position: LatLng(job.latitude!, job.longitude!),
-          clusterManagerId: _clusterId,
-          icon: _jobMarkerIcon,
-          consumeTapEvents: true,
-          infoWindow: InfoWindow(
-            title: job.title,
-            snippet: job.location,
+          point: Geographic(lon: job.longitude!, lat: job.latitude!),
+          size: const Size(46, 52),
+          alignment: Alignment.bottomCenter,
+          child: GestureDetector(
+            onTap: () {
+              setState(() {
+                _selectedJob = job;
+                _showPreview = true;
+              });
+            },
+            child: const SizedBox(
+              width: 46,
+              height: 52,
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  Positioned(
+                    bottom: 1,
+                    child: Icon(
+                      Icons.location_on,
+                      size: 46,
+                      color: Color(0xFF49331F),
+                    ),
+                  ),
+                  Positioned(
+                    top: 3,
+                    child: Icon(Icons.star, size: 23, color: Color(0xFFFFE7A0)),
+                  ),
+                ],
+              ),
+            ),
           ),
-          onTap: () {
-            setState(() {
-              _selectedJob = job;
-              _showPreview = true;
-            });
-          },
         ),
       );
     }
@@ -277,7 +232,7 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
     _cachedCoordinateCount = coordinateCount;
   }
 
-  Future<void> _searchNearby({LatLng? centerOverride}) async {
+  Future<void> _searchNearby({Geographic? centerOverride}) async {
     if (_loadingNearby) {
       _nearbySearchPending = true;
       _nearbyRequestGeneration++;
@@ -287,18 +242,19 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
     final requestGeneration = ++_nearbyRequestGeneration;
     final requestedRadiusKm = _radiusKm;
     final existingCenter = centerOverride ?? _searchCenter;
+    Geographic? center;
+
     setState(() => _loadingNearby = true);
 
     try {
-      final LatLng center;
       if (existingCenter != null) {
         center = existingCenter;
       } else {
-        final coordinates =
-            await LocationService.instance.getCurrentCoordinates();
-        center = LatLng(
-          coordinates.latitude,
-          coordinates.longitude,
+        final coordinates = await LocationService.instance
+            .getCurrentCoordinates();
+        center = Geographic(
+          lon: coordinates.longitude,
+          lat: coordinates.latitude,
         );
       }
 
@@ -314,8 +270,8 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
 
       final nearbyRepository = repository as NearbyJobRepository;
       final nearby = await nearbyRepository.listNearby(
-        latitude: center.latitude,
-        longitude: center.longitude,
+        latitude: center.lat,
+        longitude: center.lon,
         radiusKm: requestedRadiusKm,
       );
 
@@ -337,15 +293,17 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
       }
 
       await _mapController?.animateCamera(
-        CameraUpdate.newLatLngZoom(center, _zoomForRadius(requestedRadiusKm)),
+        CameraUpdate.position(
+          center: center,
+          zoom: _zoomForRadius(requestedRadiusKm),
+        ),
       );
     } catch (error) {
       if (!mounted || requestGeneration != _nearbyRequestGeneration) {
         return;
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Nearby jobs ရှာမရပါ။ $error')),
-      );
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text('Nearby jobs ရှာမရပါ။ $error')));
     } finally {
       if (mounted && requestGeneration == _nearbyRequestGeneration) {
         setState(() => _loadingNearby = false);
@@ -384,9 +342,7 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
       ..value = 0;
 
     _mapController?.animateCamera(
-      CameraUpdate.newCameraPosition(
-        const CameraPosition(target: _myanmarCenter, zoom: 5),
-      ),
+      CameraUpdate.position(center: _myanmarCenter, zoom: 5),
     );
   }
 
@@ -415,13 +371,14 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
             children: [
               Expanded(
                 child: SegmentedButton<bool>(
-                  segments: const [
-                    ButtonSegment<bool>(
-                      value: true,
-                      icon: Icon(Icons.map_outlined),
-                      label: Text('Map'),
-                    ),
-                    ButtonSegment<bool>(
+                  segments: [
+                    if (_supportsMapLibre)
+                      const ButtonSegment<bool>(
+                        value: true,
+                        icon: Icon(Icons.map_outlined),
+                        label: Text('Map'),
+                      ),
+                    const ButtonSegment<bool>(
                       value: false,
                       icon: Icon(Icons.list_alt),
                       label: Text('List'),
@@ -530,8 +487,7 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
   }
 
   Widget _listView() {
-    final coordinateCount =
-        _visibleJobs.where(_hasValidCoordinates).length;
+    final coordinateCount = _visibleJobs.where(_hasValidCoordinates).length;
 
     return Column(
       children: [
@@ -617,24 +573,66 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
     );
   }
 
-  Set<Circle> get _pulseCircles {
-    if (!_nearbyOnly || _searchCenter == null) return const {};
+  List<double> _circleCoordinates(Geographic center, double radiusKm) {
+    const earthRadiusMeters = 6371008.8;
+    const steps = 72;
+
+    final latitude1 = center.lat * math.pi / 180;
+    final longitude1 = center.lon * math.pi / 180;
+    final angularDistance = radiusKm * 1000 / earthRadiusMeters;
+    final coordinates = <double>[];
+
+    for (var i = 0; i < steps; i++) {
+      final bearing = 2 * math.pi * i / steps;
+      final latitude2 = math.asin(
+        math.sin(latitude1) * math.cos(angularDistance) +
+            math.cos(latitude1) * math.sin(angularDistance) * math.cos(bearing),
+      );
+      final longitude2 =
+          longitude1 +
+          math.atan2(
+            math.sin(bearing) * math.sin(angularDistance) * math.cos(latitude1),
+            math.cos(angularDistance) -
+                math.sin(latitude1) * math.sin(latitude2),
+          );
+
+      var longitude = longitude2 * 180 / math.pi;
+      longitude = (longitude + 540) % 360 - 180;
+
+      coordinates
+        ..add(longitude)
+        ..add(latitude2 * 180 / math.pi);
+    }
+
+    coordinates
+      ..add(coordinates[0])
+      ..add(coordinates[1]);
+
+    return coordinates;
+  }
+
+  Feature<Polygon> _circleFeature(Geographic center, double radiusKm) {
+    return Feature<Polygon>(
+      geometry: Polygon([
+        PositionSeries.view(_circleCoordinates(center, radiusKm)),
+      ]),
+    );
+  }
+
+  List<Feature<Polygon>> get _nearbyRadiusPolygons {
+    final center = _searchCenter;
+    if (!_nearbyOnly || center == null) return const [];
+
+    return [_circleFeature(center, _radiusKm)];
+  }
+
+  List<Feature<Polygon>> get _pulsePolygons {
+    final center = _searchCenter;
+    if (!_nearbyOnly || center == null) return const [];
 
     final progress = _pulseController.value;
-    return {
-      Circle(
-        circleId: const CircleId('nearby-radar-pulse'),
-        center: _searchCenter!,
-        radius: _radiusKm * 1000 * (0.18 + 0.82 * progress),
-        fillColor: const Color(0xFFD6A63C).withValues(
-          alpha: 0.015 + 0.025 * (1 - progress),
-        ),
-        strokeColor: const Color(0xFFD6A63C).withValues(
-          alpha: 0.12 + 0.38 * (1 - progress),
-        ),
-        strokeWidth: 2,
-      ),
-    };
+    final pulseRadius = _radiusKm * (0.18 + 0.82 * progress);
+    return [_circleFeature(center, pulseRadius)];
   }
 
   Widget _mapView() {
@@ -669,39 +667,59 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
           child: AnimatedBuilder(
             animation: _pulseController,
             builder: (context, child) {
-              return GoogleMap(
-            initialCameraPosition: const CameraPosition(
-              target: _myanmarCenter,
-              zoom: 5,
-            ),
-            onMapCreated: (controller) {
-              _mapController = controller;
-            },
-            markers: _cachedMarkers,
-            clusterManagers: {
-              ClusterManager(
-                clusterManagerId: _clusterId,
-              ),
-            },
-            circles: {
-              if (_nearbyOnly && _searchCenter != null)
-                Circle(
-                  circleId: const CircleId('nearby-search-radius'),
-                  center: _searchCenter!,
-                  radius: _radiusKm * 1000,
-                  fillColor:
-                      const Color(0xFFD6A63C).withValues(alpha: 0.06),
-                  strokeColor:
-                      const Color(0xFFD6A63C).withValues(alpha: 0.35),
-                  strokeWidth: 1,
+              return MapLibreMap(
+                options: MapOptions(
+                  style: MapStyle.url(_mapStyleUrl),
+                  initCamera: const CameraUpdate.position(
+                    center: _myanmarCenter,
+                    zoom: 5,
+                  ),
                 ),
-              if (_nearbyOnly && _searchCenter != null)
-                ..._pulseCircles,
-            },
-            myLocationEnabled: false,
-            myLocationButtonEnabled: false,
-            zoomControlsEnabled: true,
-                mapToolbarEnabled: false,
+                onMapCreated: (controller) {
+                  _mapController = controller;
+                },
+                onClick: (_) {
+                  if (_showPreview) {
+                    setState(() => _showPreview = false);
+                  }
+                },
+                layers: [
+                  if (_nearbyRadiusPolygons.isNotEmpty)
+                    PolygonLayer(
+                      polygons: _nearbyRadiusPolygons,
+                      color: .literal(const Color(0xFFD6A63C)),
+                      opacity: .literal(0.06),
+                      outlineColor: .literal(const Color(0xFFD6A63C)),
+                    ),
+                  if (_pulsePolygons.isNotEmpty)
+                    PolygonLayer(
+                      polygons: _pulsePolygons,
+                      color: .literal(const Color(0xFFD6A63C)),
+                      opacity: .literal(
+                        0.015 + 0.025 * (1 - _pulseController.value),
+                      ),
+                      outlineColor: .literal(
+                        Color(0xFFD6A63C).withValues(
+                          alpha: 0.12 + 0.38 * (1 - _pulseController.value),
+                        ),
+                      ),
+                    ),
+                ],
+                children: [
+                  const MapLibreLogo(),
+                  const SourceAttribution(),
+                  WidgetLayer(
+                    markers: _cachedMarkers,
+                    allowInteraction: true,
+                    cluster: WidgetLayerCluster(
+                      builder: _buildJobCluster,
+                      size: const Size.square(48),
+                      radius: 60,
+                      minPoints: 2,
+                      maxZoom: 14,
+                    ),
+                  ),
+                ],
               );
             },
           ),
@@ -719,7 +737,6 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
     );
   }
 
-
   @override
   void dispose() {
     sevenStarsRouteObserver.unsubscribe(this);
@@ -735,9 +752,7 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
       builder: (context, snapshot) {
         if (snapshot.connectionState != ConnectionState.done) {
           return const Center(
-            child: CircularProgressIndicator(
-              color: Color(0xFFD6A63C),
-            ),
+            child: CircularProgressIndicator(color: Color(0xFFD6A63C)),
           );
         }
 
@@ -761,9 +776,7 @@ class _SmartJobRadarPageState extends State<SmartJobRadarPage>
         return Column(
           children: [
             _toolbar(),
-            Expanded(
-              child: _mapMode ? _mapView() : _listView(),
-            ),
+            Expanded(child: _mapMode ? _mapView() : _listView()),
           ],
         );
       },

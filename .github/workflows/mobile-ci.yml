@@ -34,7 +34,7 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: "3.50.2"
+          flutter-version: "3.50.4"
           channel: stable
           cache: true
 
@@ -80,8 +80,8 @@ jobs:
           ]
           missing = [name for name in required if not os.environ.get(name)]
           if missing:
-              print("Android signing secrets unavailable; continuing with unsigned release.")
-              raise SystemExit(0)
+              print("Android signing secrets are required; release signing cannot be skipped.")
+              raise SystemExit(1)
 
           android = Path("mobile/android")
           keystore = android / "release-key.jks"
@@ -109,13 +109,23 @@ jobs:
           print("Android release signing configured.")
           PYKEY
 
+      - name: Validate Android release signing
+        if: github.event_name != 'pull_request'
+        working-directory: .
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: keytool -list -keystore mobile/android/release-key.jks -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS"
       - name: Build Android release APK
+        if: github.event_name != 'pull_request'
         run: flutter build apk --release
 
       - name: Build Android release App Bundle
+        if: github.event_name != 'pull_request'
         run: flutter build appbundle --release
 
       - name: Upload Android release artifacts
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: seven-stars-release

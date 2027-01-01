@@ -2,10 +2,7 @@ import 'dart:async';
 
 import 'package:geolocator/geolocator.dart';
 
-enum LocationRecoveryAction {
-  openLocationSettings,
-  openAppSettings,
-}
+enum LocationRecoveryAction { openLocationSettings, openAppSettings }
 
 class LocationServiceException implements Exception {
   const LocationServiceException(this.message, {this.recoveryAction});
@@ -18,10 +15,7 @@ class LocationServiceException implements Exception {
 }
 
 class UserCoordinates {
-  const UserCoordinates({
-    required this.latitude,
-    required this.longitude,
-  });
+  const UserCoordinates({required this.latitude, required this.longitude});
 
   final double latitude;
   final double longitude;
@@ -96,9 +90,6 @@ class LocationService {
       );
     }
 
-    return UserCoordinates(
-      latitude: latitude,
-      longitude: longitude,
-    );
+    return UserCoordinates(latitude: latitude, longitude: longitude);
   }
 }

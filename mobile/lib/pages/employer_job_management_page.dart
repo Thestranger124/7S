@@ -1,6 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:maplibre/maplibre.dart';
 
 import '../services/location_service.dart';
 import 'job_location_picker_page.dart';
@@ -144,12 +144,15 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
     LocationRecoveryAction action,
   ) async {
     try {
-      final opened =
-          await LocationService.instance.openRecoverySettings(action);
+      final opened = await LocationService.instance.openRecoverySettings(
+        action,
+      );
       if (mounted && !opened) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။'),
+            content: Text(
+              'Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။',
+            ),
           ),
         );
       }
@@ -157,7 +160,9 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။'),
+            content: Text(
+              'Settings ဖွင့်မရပါ။ ဖုန်း Settings မှ ကိုယ်တိုင်ဖွင့်ပါ။',
+            ),
           ),
         );
       }
@@ -169,8 +174,8 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
 
     setState(() => _gettingLocation = true);
     try {
-      final coordinates =
-          await LocationService.instance.getCurrentCoordinates();
+      final coordinates = await LocationService.instance
+          .getCurrentCoordinates();
 
       if (!mounted) return;
 
@@ -180,9 +185,9 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
         _clearCoordinates = false;
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('GPS တည်နေရာ ရရှိပါပြီ။')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('GPS တည်နေရာ ရရှိပါပြီ။')));
     } on LocationServiceException catch (e) {
       if (!mounted) return;
       final action = e.recoveryAction;
@@ -200,9 +205,7 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
     } catch (_) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('GPS တည်နေရာ ရယူ၍မရပါ။ ပြန်ကြိုးစားပါ။'),
-        ),
+        const SnackBar(content: Text('GPS တည်နေရာ ရယူ၍မရပါ။ ပြန်ကြိုးစားပါ။')),
       );
     } finally {
       if (mounted) {
@@ -220,7 +223,7 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
   }
 
   Future<void> _chooseMapLocation() async {
-    final selected = await Navigator.of(context).push<LatLng>(
+    final selected = await Navigator.of(context).push<Geographic>(
       MaterialPageRoute(
         builder: (_) => JobLocationPickerPage(
           initialLatitude: _latitude,
@@ -232,8 +235,8 @@ class _EmployerJobManagementPageState extends State<EmployerJobManagementPage> {
     if (!mounted || selected == null) return;
 
     setState(() {
-      _latitude = selected.latitude;
-      _longitude = selected.longitude;
+      _latitude = selected.lat;
+      _longitude = selected.lon;
       _clearCoordinates = false;
     });
   }

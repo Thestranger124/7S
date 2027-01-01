@@ -16,3 +16,6 @@ key.properties
 # Local API keys and secrets - never commit
 /secrets.properties
 /maps-secrets.properties
+
+# Local Kotlin compiler state
+.kotlin/

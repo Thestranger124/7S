@@ -100,9 +100,7 @@ class JobService implements JobRepository, NearbyJobRepository {
         .timeout(const Duration(seconds: 20));
 
     if (response.statusCode != 200) {
-      final kind = latitude == null
-          ? 'Jobs'
-          : 'Nearby jobs';
+      final kind = latitude == null ? 'Jobs' : 'Nearby jobs';
       throw Exception('$kind could not be loaded (${response.statusCode}).');
     }
 

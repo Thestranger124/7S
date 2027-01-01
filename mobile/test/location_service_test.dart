@@ -107,24 +107,45 @@ void main() {
       expect(fake.positionCalls, 0);
     });
 
-    test('throws a settings guidance error when permission is denied forever',
-        () async {
-      fake.permission = LocationPermission.deniedForever;
+    test("handles permission becoming denied forever after request", () async {
+      fake.permission = LocationPermission.denied;
+      fake.requestedPermission = LocationPermission.deniedForever;
 
       await expectLater(
         LocationService.instance.getCurrentCoordinates(),
         throwsA(
           isA<LocationServiceException>().having(
             (error) => error.message,
-            'message',
-            contains('App Settings'),
+            "message",
+            contains("App Settings"),
           ),
         ),
       );
 
-      expect(fake.requestCalls, 0);
+      expect(fake.requestCalls, 1);
       expect(fake.positionCalls, 0);
     });
+
+    test(
+      'throws a settings guidance error when permission is denied forever',
+      () async {
+        fake.permission = LocationPermission.deniedForever;
+
+        await expectLater(
+          LocationService.instance.getCurrentCoordinates(),
+          throwsA(
+            isA<LocationServiceException>().having(
+              (error) => error.message,
+              'message',
+              contains('App Settings'),
+            ),
+          ),
+        );
+
+        expect(fake.requestCalls, 0);
+        expect(fake.positionCalls, 0);
+      },
+    );
 
     test('opens location settings for GPS recovery', () async {
       final opened = await LocationService.instance.openRecoverySettings(
@@ -150,25 +171,20 @@ void main() {
       fake.permission = LocationPermission.denied;
       fake.requestedPermission = LocationPermission.whileInUse;
 
-      final result =
-          await LocationService.instance.getCurrentCoordinates();
+      final result = await LocationService.instance.getCurrentCoordinates();
 
       expect(result.latitude, 16.8661);
       expect(result.longitude, 96.1951);
       expect(fake.requestCalls, 1);
       expect(fake.positionCalls, 1);
       expect(fake.receivedSettings?.accuracy, LocationAccuracy.high);
-      expect(
-        fake.receivedSettings?.timeLimit,
-        const Duration(seconds: 20),
-      );
+      expect(fake.receivedSettings?.timeLimit, const Duration(seconds: 20));
     });
 
     test('does not request permission when already granted', () async {
       fake.permission = LocationPermission.always;
 
-      final result =
-          await LocationService.instance.getCurrentCoordinates();
+      final result = await LocationService.instance.getCurrentCoordinates();
 
       expect(result.latitude, 16.8661);
       expect(result.longitude, 96.1951);

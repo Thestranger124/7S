@@ -1,4 +1,4 @@
-import 'package:google_maps_flutter/google_maps_flutter.dart';
+import 'package:maplibre/maplibre.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/location_service.dart';
@@ -14,15 +14,16 @@ class JobLocationPickerPage extends StatefulWidget {
   final double? initialLongitude;
 
   @override
-  State<JobLocationPickerPage> createState() =>
-      _JobLocationPickerPageState();
+  State<JobLocationPickerPage> createState() => _JobLocationPickerPageState();
 }
 
 class _JobLocationPickerPageState extends State<JobLocationPickerPage> {
-  static const LatLng _myanmarCenter = LatLng(19.75, 96.1);
+  static const Geographic _myanmarCenter = Geographic(lon: 96.1, lat: 19.75);
+  static const String _mapStyleUrl =
+      'https://tiles.openfreemap.org/styles/liberty';
 
-  GoogleMapController? _mapController;
-  LatLng? _selected;
+  MapController? _mapController;
+  Geographic? _selected;
   bool _gettingLocation = false;
 
   @override
@@ -40,7 +41,7 @@ class _JobLocationPickerPageState extends State<JobLocationPickerPage> {
         latitude <= 90 &&
         longitude >= -180 &&
         longitude <= 180) {
-      _selected = LatLng(latitude, longitude);
+      _selected = Geographic(lon: longitude, lat: latitude);
     }
   }
 
@@ -50,24 +51,25 @@ class _JobLocationPickerPageState extends State<JobLocationPickerPage> {
     setState(() => _gettingLocation = true);
 
     try {
-      final coordinates =
-          await LocationService.instance.getCurrentCoordinates();
+      final coordinates = await LocationService.instance
+          .getCurrentCoordinates();
       if (!mounted) return;
 
-      final position = LatLng(
-        coordinates.latitude,
-        coordinates.longitude,
+      final position = Geographic(
+        lon: coordinates.longitude,
+        lat: coordinates.latitude,
       );
 
       setState(() => _selected = position);
       await _mapController?.animateCamera(
-        CameraUpdate.newLatLngZoom(position, 16),
+        CameraUpdate.position(center: position, zoom: 16),
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('GPS တည်နေရာ ရယူ၍မရပါ။ $error')),
-      );
+
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('GPS တည်နေရာ ရယူ၍မရပါ။ $error')));
     } finally {
       if (mounted) {
         setState(() => _gettingLocation = false);
@@ -89,7 +91,6 @@ class _JobLocationPickerPageState extends State<JobLocationPickerPage> {
     Navigator.of(context).pop(selected);
   }
 
-
   @override
   Widget build(BuildContext context) {
     final initialTarget = _selected ?? _myanmarCenter;
@@ -110,46 +111,47 @@ class _JobLocationPickerPageState extends State<JobLocationPickerPage> {
             ),
           ),
           Expanded(
-            child: GoogleMap(
-              initialCameraPosition: CameraPosition(
-                target: initialTarget,
-                zoom: _selected == null ? 5 : 15,
+            child: MapLibreMap(
+              options: MapOptions(
+                style: MapStyle.url(_mapStyleUrl),
+                initCamera: CameraUpdate.position(
+                  center: initialTarget,
+                  zoom: _selected == null ? 5 : 15,
+                ),
               ),
               onMapCreated: (controller) {
                 _mapController = controller;
               },
-              onTap: (position) {
-                setState(() => _selected = position);
+              onClick: (event) {
+                setState(() => _selected = event.point);
               },
-              markers: {
+              children: [
+                const MapLibreLogo(),
+                const SourceAttribution(),
                 if (_selected != null)
-                  Marker(
-                    markerId: const MarkerId('selected-job-location'),
-                    position: _selected!,
-                    draggable: true,
-                    onDragEnd: (position) {
-                      setState(() => _selected = position);
-                    },
-                    icon: BitmapDescriptor.defaultMarkerWithHue(
-                      BitmapDescriptor.hueYellow,
-                    ),
-                    infoWindow: const InfoWindow(
-                      title: 'Job location',
-                    ),
+                  WidgetLayer(
+                    markers: [
+                      Marker(
+                        point: _selected!,
+                        size: const Size(48, 56),
+                        alignment: Alignment.bottomCenter,
+                        child: const Icon(
+                          Icons.location_pin,
+                          size: 48,
+                          color: Color(0xFFD6A63C),
+                        ),
+                      ),
+                    ],
                   ),
-              },
-              myLocationEnabled: false,
-              myLocationButtonEnabled: false,
-              zoomControlsEnabled: true,
-              mapToolbarEnabled: false,
+              ],
             ),
           ),
           if (_selected != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text(
-                'GPS: ${_selected!.latitude.toStringAsFixed(6)}, '
-                '${_selected!.longitude.toStringAsFixed(6)}',
+                'GPS: ${_selected!.lat.toStringAsFixed(6)}, '
+                '${_selected!.lon.toStringAsFixed(6)}',
                 key: const ValueKey('selected-job-coordinates'),
                 textAlign: TextAlign.center,
               ),
@@ -160,15 +162,12 @@ class _JobLocationPickerPageState extends State<JobLocationPickerPage> {
               children: [
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed:
-                        _gettingLocation ? null : _useCurrentLocation,
+                    onPressed: _gettingLocation ? null : _useCurrentLocation,
                     icon: _gettingLocation
                         ? const SizedBox(
                             width: 18,
                             height: 18,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                            ),
+                            child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Icon(Icons.my_location),
                     label: Text(

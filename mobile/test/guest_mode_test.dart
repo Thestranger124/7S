@@ -36,7 +36,7 @@ void main() {
     expect(auth.token, isNull);
     expect(auth.loginCalls, 0);
     expect(auth.registerCalls, 0);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('expired token falls back to Guest Mode', (tester) async {
     auth.token = 'expired-test-token';
@@ -57,7 +57,7 @@ void main() {
     expect(auth.token, isNull);
     expect(auth.loginCalls, 0);
     expect(auth.registerCalls, 0);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('temporary restore failure offers Retry and Guest entry', (
     tester,
@@ -85,7 +85,7 @@ void main() {
 
     expect(auth.restoreCalls, 2);
     expect(find.byType(GuestHomeShell), findsOneWidget);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('Guest Apply opens Login/Register without a mutation', (
     tester,
@@ -114,7 +114,7 @@ void main() {
     expect(auth.loginCalls, 0);
     expect(auth.registerCalls, 0);
     expect(jobs.mutationCalls, 0);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('guest navigation excludes protected account screens', (
     tester,
@@ -139,7 +139,7 @@ void main() {
     expect(find.text('အလုပ်များ'), findsOneWidget);
     expect(find.text('ကုမ္ပဏီများ'), findsOneWidget);
     expect(find.text('Account/Login'), findsOneWidget);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 
   testWidgets('Account/Login opens the authentication flow', (tester) async {
     await tester.pumpWidget(
@@ -167,7 +167,7 @@ void main() {
     expect(find.text('အကောင့်အသစ်ဖွင့်ရန်'), findsOneWidget);
     expect(auth.loginCalls, 0);
     expect(auth.registerCalls, 0);
-  });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.linux));
 }
 
 class _FakeAuthGateway implements AuthGateway {
